@@ -1,0 +1,14 @@
+# Append once to the intended DSH profile's patch list, after replacing all paths.
+- insert:
+    - id: simpost-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: simpost
+        transport: stdio
+        command: /usr/bin/node
+        args:
+          - /home/example/simpost/mcp/server.js
+          - --socket
+          - /home/example/.local/state/simpost/reader.sock
+        failOnStartupError: false
+        startupTimeoutMs: 15000

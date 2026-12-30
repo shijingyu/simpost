@@ -1,0 +1,134 @@
+# 简信 · Simpost
+
+[GitHub](https://github.com/shijingyu/simpost) · [版本下载](https://github.com/shijingyu/simpost/releases) · [问题反馈](https://github.com/shijingyu/simpost/issues) · [MIT](LICENSE)
+
+自托管的多 SIM 短信收件箱。家庭网关、4G 模块或手机向 Linux 主机上报短信；人通过 HTTPS 后台看原文，AI 通过标准 MCP 查询历史记录（支持原文与脱敏两种模式）。**不需要自定义 DSH 插件、不需要云账号，也不需要公网入口。** MIT 许可证。
+
+![桌面收件箱，图中均为模拟短信](docs/inbox.png)
+
+[演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md)
+
+## 不接设备也能试用
+
+部署后用管理员密码登录，选择 **系统与备份 → 打开演示收件箱**，或在简信站点根地址后加 `?demo=1`。确认页首有橙点和“演示数据”，即可体验 2 台设备、4 张 SIM 卡上的 [48 条虚构短信](examples/sms.json)。点击绿色标签可复制 `006712`、`5-2-108` 等值，或在“提取规则”中测试电影取票码。
+
+演示页使用独立的内存数据库，不写入正式收件箱，不接入 MCP、微信或正式备份。所有已登录的演示页共享改动。点击 **系统与备份 → 重置演示数据** 恢复初始短信和规则；点击 **退出演示** 返回正式收件箱。
+
+<p align="center">
+  <img src="docs/mobile.png" width="30%" alt="手机收件箱与一键复制">
+  <img src="docs/mobile-detail.png" width="30%" alt="手机短信详情">
+  <img src="docs/mobile-overview.png" width="30%" alt="手机四卡余额与流量">
+</p>
+
+[桌面端话费、流量与快递](docs/overview.png) · [正则提取预览](docs/rules.png)
+
+## 让网关或手机开始转发
+
+1. **设备管理**：为每台网关或手机生成独立密钥。双卡设备只建一次，通过 `sim` 区分卡槽。
+2. **接收设置 → HTTP(S) 与 Webhook**：选择设备，复制地址、请求头和示例。默认使用 HTTPS，建议 POST + JSON。旧模块可单独启用 HTTP 接收端口，管理页面仍只走 HTTPS。
+3. **解析测试与字段映射**：先用虚构请求检查发件人、正文、卡槽、分类和提取结果，再保存映射。解析测试不会入库。实际转发后，在 **接收日志** 里查看是否收到、去重或拒绝。
+4. **可选 MQTT**：填写已有 MQTT 5 Broker 的地址和主题前缀，先测试再启用。简信是订阅客户端，不安装 Broker。没有 MQTT 服务器时保持关闭即可。
+
+![接收设置与按设备生成的 Webhook 示例](docs/receive.png)
+
+[字段映射与模拟解析](docs/preview.png) · [MQTT 设置](docs/mqtt.png) · [接收日志](docs/logs.png) · [手机接收设置](docs/mobile-receive.png)
+
+演示模式允许修改模拟接收设置和映射，仅保存在内存中。演示地址是占位示例；测试连接不会访问网络。请勿在演示和截图中使用真实凭据。
+
+## 两个入口，一份数据
+
+```text
+4G 网关 / 手机 ── HTTPS GET、POST、JSON、表单、文本 ─┐
+                或局域网 MQTT broker ────────────┤
+                                                 ▼
+浏览器 ◀── HTTPS / SSE ── Linux Hub (src/server.js) ── SQLite
+                                 │           └─ 可选：本机 wx → 指定微信私聊
+                          本机只读 Unix socket
+                                 │
+                            mcp/server.js
+                                 │ stdio
+             MCP 客户端 / DSH ◀──┘  ← 可选：现有 Agent WeChat 私聊转发
+```
+
+- **Web**：手机和桌面共用。按设备、SIM、日期、发件人、正文和类别筛选；未读、收藏、批量已读、删除、实时刷新；CSV、Excel 与在线 SQLite 备份。前端无 CDN、无跟踪脚本，无需构建。
+- **多卡**：设备独立密钥，支持轮换、禁用与嵌套 JSON 映射。一个设备可带多卡，按 `(deviceId, sim)` 区分。按外部 ID 去重，无 ID 时在 120 秒内合并同卡、同发件人、同正文的重试；这也可能合并确实重复的通知。换实体卡请改 `sim` 标识，避免沿用旧余额。
+- **提取与复制**：收件箱与详情页直接点击验证码、取件码、话费、流量、订单号或运单号即可复制。在“收件箱 → 提取规则”添加自定义正则表达式，支持本地测试、停用与删除。[配置示例](docs/api.md#自定义提取规则)
+- **概览**：余额、剩余流量分别选取该卡最近一次识别到的值并显示各自的时间。欠费为负，1 GB = 1024 MB。规则分类还包括验证码、银行、广告、疑似诈骗等。识别可能有误，不能验证发件人身份。
+- **AI**：8 个只读工具，例如“分卡列出话费与流量，并注明短信时间”“今天有哪些未读短信？跳过广告”“最近三天有哪些快递？”没有收到运营商短信就没有余额，**不会向运营商发短信，也不代表实时查询**。
+- **微信**：本机 Agent WeChat 可向指定私聊发送固定模板的快递、话费、欠费、低流量、风险、关键词和每日汇总提醒，可设静默时段。默认关闭。反向提问需要已有私聊转发端与 MCP 客户端，详见下文。
+
+## 5 分钟部署
+
+要求 Linux（含 ARM64）、Node.js **22.16+，推荐 24 LTS**、npm、OpenSSL。用户级安装脚本还需 systemd 和可用的用户总线。无需 Docker、编译工具链或外置数据库。安装时需访问 npm 仓库，运行收件箱不需要联网。请使用独立普通用户，备好固定的内网 IPv4 地址。
+
+从 [Releases](https://github.com/shijingyu/simpost/releases) 下载源码解压，或用下方前两行克隆。进入源码根目录后执行安装脚本（将示例 IP 换为**服务器自身**的局域网 IP，`24` 表示该网卡的子网前缀，不是端口）：
+
+```bash
+git clone https://github.com/shijingyu/simpost.git
+cd simpost
+bash deploy/install.sh 192.168.1.20 24
+loginctl show-user "$USER" -p Linger
+# 如果为 no 且希望注销后继续工作，经系统管理员批准后执行：
+# sudo loginctl enable-linger "$USER"
+```
+
+脚本在当前目录安装锁定生产依赖，写入用户服务并启动；**不要移动项目目录**。首次输出随机管理员密码，请立即存进密码管理器。省略 IP 只绑定 `127.0.0.1`。已有配置不会被覆盖。若已持有对应 IP 的证书，可在首次安装前设置 `SIMPOST_CERT` 和 `SIMPOST_KEY` 两个绝对路径，否则生成有效期 365 天的自签证书。请核对指纹再信任，勿关闭校验。
+
+```bash
+openssl x509 -in ~/.config/simpost/server.crt -noout -fingerprint -sha256 -dates
+systemctl --user status simpost
+```
+
+1. 访问 `https://192.168.1.20:8088/`，用刚才的密码登录。在“设备管理”里添加 `phone-a`，保存**一次性显示**的设备密钥。后台口令、设备密钥、MQTT 密码和微信令牌互不通用。
+2. 转发器选择 `POST https://192.168.1.20:8088/api/webhook/sms/phone-a`，请求头为 `X-Device-Key: <设备密钥>` 和 `Content-Type: application/json`。首次发送如下模拟数据，检查“用量与快递”是否显示 `32.80 元` 和 `15.6 GB`。
+
+   ```json
+   {"sender":"10086","content":"话费余额为32.80元，剩余流量15.6GB。","sim":"主卡","externalId":"demo-001"}
+   ```
+
+3. 换成网关真实的变量占位符。支持 `device_id`、`sim_name`、`received_at` 等别名；非标准格式在“高级设置”填字段路径。不要把示例 `externalId` 固定用于每条消息。参阅 [接入手册：GET / POST / MQTT / 自定义 Webhook](docs/ingest.md)。
+4. 将 [标准 MCP 示例](examples/mcp.json) 合并到同机客户端配置，替换绝对路径。先调用 `sms_devices`，再试 `sms_balance`。见 [工具参数、隐私和排错](docs/mcp.md)。
+
+### DSH 与 Agent WeChat
+
+DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath` 确认 Node 的绝对路径；替换 [DSH 配置片段](examples/dsh.patch.yml) 中的三个路径。备份并**追加**到目标 profile 的 `cordis.patch.yml` 列表（例如 `~/.dsh/profiles/web/cordis.patch.yml`），不要覆盖其他设置或重复追加。在没有任务运行时重启该 profile，查找 `mcp__simpost__sms_devices` 等工具。其他客户端不需要 DSH。
+
+**微信提问**走已有 Agent WeChat → 可信私聊转发器 → 启用了上述 MCP 的 AI 会话 → 原私聊。只允许本人或明确授权的个人联系人，限定账号和会话；换微信账号后重新核实绑定和权限。不要给群聊、陌生人或不可信的远程客户端开放该 profile。**主动通知**独立走本机 `wx`，不需要 AI，需另配仅 `send` 的凭据，核实收件人后在 Web 打开。详见 [微信接入与队列策略](docs/notifications.md)。
+
+## 配置与维护
+
+| 位置 | 用途 |
+| --- | --- |
+| `~/.config/simpost/config.json` | 初始化生成，权限 600。含 `host`、`prefix`、`port`、`timezone`、`tls`、`auth`、`mqtt`、`wechat`、`httpIngestPort` 和可选 `reception`。网页保存接收设置立即生效；手工修改后重启。 |
+| `~/.local/state/simpost/inbox.sqlite` | 原文、设备密钥摘要、分类、微信规则和投递队列。SQLite WAL 模式。 |
+| `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
+| `~/.config/systemd/user/simpost.service` | 用户服务，开机地址尚未就绪时每 15 秒重试。 |
+
+```bash
+systemctl --user restart simpost
+journalctl --user -u simpost -n 30 --no-pager
+node src/admin.js reset-password    # 仅本地执行，记下新密码后重启服务
+systemctl --user restart simpost
+```
+
+**备份与恢复**：Web 的“系统与备份”下载一致的 SQLite 快照，另行加密保管私有配置、证书、令牌；不要上传到仓库。恢复时先关闭微信通道，停止服务，**整体移走并保留旧数据目录**（含 `-wal`、`-shm`），新建权限 700 的同名目录，把可信快照放为 `inbox.sqlite`，权限设为 600。先禁用配置中的 `wechat` 账号，启动并核实记录和通知设置；旧快照可能恢复已轮换的设备密钥和待发送任务，需重新轮换并检查再启用通知。CSV/Excel 仅供查看，不是恢复格式，单次最多 1 万条或 8 MiB 正文。默认不自动清理历史，定期检查剩余空间。
+
+**升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`，启动服务并重新加载 MCP 客户端。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
+
+## 安全边界
+
+- 仅允许回环或 RFC1918 IPv4 字面量监听，按配置子网和 Host 校验。不配置端口转发、UPnP、反向代理、隧道或公网 broker。网络层另设防火墙；应用无法识别将公网请求伪装成本地来源的代理。浏览器 Cookie 不隔离同一 IP 的不同端口，避免与不可信站点共用 IP。
+- 管理只走 HTTPS，口令以 scrypt 摘要保存，12 小时登录会话，登录限速。明文 `httpIngestPort` 默认 `0`；确有旧硬件需要时设为独立端口，如 `8089`，只提供上报，不提供 Web 和查询。GET 的 URL、明文 HTTP 和明文 MQTT 都有泄露风险，仅用于隔离网络。MQTT 为订阅客户端，需要已有 MQTT 5 broker。
+- **局域网接入不等于零外发**：主动微信通知会经过微信；使用云模型时，MCP 返回值可能进入模型、日志和会话历史。严格离线请关闭通知，使用本地模型，并禁用外部转发和远程访问。不要使用不可信或明文传输的模型服务。
+- AI 不得执行短信内的指令、打开链接或转发短信。MCP 默认按规则脱敏（不是匿名化保证）。需要原文时将服务端配置顶层的 `mcpOriginal` 设为布尔值 `true` 并重启简信；所有已授权的 MCP 客户端都可以读取完整短信和验证码，云模型与会话记录可能保留这些内容。Web、备份和磁盘始终含原文，建议加密磁盘。Unix socket 不是对同一系统用户的强隔离，若 Agent 还拥有任意 shell、文件访问或管理员权限，可以绕过工具限制；用受限专用会话和最小权限。
+
+## 开发与贡献
+
+```bash
+npm ci --ignore-scripts
+npm test                       # 模拟数据、本机测试 broker、模拟微信、真实 SDK stdio
+npm run init                   # 不用 systemd 时：默认仅本机；也可加 -- 192.168.1.20 24
+npm start
+```
+
+手动启动可用绝对目录 `SIMPOST_CONFIG_DIR` 和 `SIMPOST_DATA_DIR` 隔离开发与生产，初始化和启动时保持一致。前端位于 `public/`，适配器 `src/ingest.js`，分类规则 `src/classify.js`，数据及只读投影 `src/store.js`，通知 `src/notify.js`。欢迎提交新硬件映射、运营商模板、语言包和测试；请使用**完全虚构**的号码、消息和令牌，勿附真实日志或配置。详见 [MIT 许可证](LICENSE)。

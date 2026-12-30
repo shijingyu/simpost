@@ -1,0 +1,26 @@
+{
+  "name": "simpost",
+  "version": "0.3.0",
+  "repository": "github:shijingyu/simpost",
+  "description": "LAN-first, multi-SIM SMS inbox with an independent read-only MCP server",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "init": "node src/admin.js init",
+    "mcp": "node mcp/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "fflate": "0.8.4",
+    "mqtt": "5.18.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "aedes": "2.2.1"
+  }
+}

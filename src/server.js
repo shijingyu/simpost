@@ -1,0 +1,289 @@
+import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, createReadStream, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+import { pipeline } from 'node:stream/promises'
+import { backup } from 'node:sqlite'
+import { authenticate, configPath, dataDir, network, privateDir, readConfig } from './config.js'
+import { check, integer, openStore } from './store.js'
+import { createReceiver, configWriter } from './receive.js'
+import { csv, xlsx } from './export.js'
+import { createDemo } from './demo.js'
+
+const assets = new Map([['/index.html', 'text/html'], ['/style.css', 'text/css'], ['/app.js', 'text/javascript'], ['/mark.svg', 'image/svg+xml']])
+assets.set('/fields.js', 'text/javascript')
+assets.set('/match-worker.js', 'text/javascript')
+assets.set('/receive.js', 'text/javascript')
+assets.set('/receive.css', 'text/css')
+const cookie = '__Secure-simpost'
+const ttl = 12 * 3600
+function json(res, value, code = 200) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(JSON.stringify(value))
+}
+
+function handle(handler) {
+  return async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+    try {
+      check(/^\/(?![\\/])/.test(req.url), '地址无效')
+      const url = new URL(req.url, 'http://localhost')
+      const value = await handler(req, res, url, Object.fromEntries(url.searchParams))
+      if (!res.headersSent) json(res, value)
+    } catch (e) {
+      if (res.headersSent) return res.destroy()
+      const known = e.status >= 400 && e.status < 500
+      if (!known) console.error('请求处理失败', e.code || e.name)
+      json(res, { error: known ? e.message : '服务暂时不可用' }, known ? e.status : 500)
+      req.resume()
+    }
+  }
+}
+
+async function body(req, limit = 16384) {
+  check(/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''), '请使用 JSON', 415)
+  const chunks = []
+  let size = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length
+    check(size <= limit, '请求过大', 413)
+    chunks.push(chunk)
+  }
+  let data
+  try { data = JSON.parse(Buffer.concat(chunks).toString() || '{}') } catch { check(false, 'JSON 格式错误') }
+  check(data && typeof data === 'object' && !Array.isArray(data))
+  return data
+}
+
+// The private state directory is never served as a static file root.
+async function prepareSocket(path) {
+  if (Buffer.byteLength(path) > 102) throw new Error('数据目录路径过长，无法创建 Unix 套接字')
+  if (!existsSync(path)) return
+  const stat = lstatSync(path)
+  if (!stat.isSocket() || stat.uid !== process.getuid()) throw new Error('拒绝覆盖未知文件')
+  const probe = net.createConnection(path)
+  try {
+    await once(probe, 'connect')
+    throw new Error('同一数据目录已有服务在运行')
+  } catch (e) {
+    if (e.code !== 'ECONNREFUSED' || lstatSync(path).ino !== stat.ino) throw e
+    unlinkSync(path)
+  } finally { probe.destroy() }
+}
+
+export async function start(config, dir = dataDir, file = null) {
+  process.env.TZ = config.timezone
+  const allowed = network(config.host, config.prefix)
+  privateDir(dir)
+  const socket = join(dir, 'reader.sock')
+  await prepareSocket(socket)
+  const tls = { key: readFileSync(config.tls.key), cert: readFileSync(config.tls.cert), minVersion: 'TLSv1.2' }
+  const sessions = new Map(), streams = new Map(), limits = new Map(), servers = []
+  const active = id => sessions.get(id) > Date.now()
+  let closing = false, busy = false, backingUp = false, interval, notifyTimer, receiver, adminPort
+  function broadcast(heartbeat = false) {
+    for (const [res, id] of streams) {
+      if (!active(id) || closing) { streams.delete(res); res.end() }
+      else if (!res.write(heartbeat ? ': keepalive\n\n' : 'data: changed\n\n')) res.destroy()
+    }
+  }
+  const store = openStore(join(dir, 'inbox.sqlite'), config, broadcast)
+  let demo, demoReceiver
+  function loadDemo() {
+    demo = createDemo(config.timezone)
+    demoReceiver = createReceiver({ store: demo, demo: true, adminPort: 8088 })
+  }
+  function rate(key, max) {
+    const now = Date.now()
+    if (!limits.has(key) || limits.get(key).until <= now) limits.set(key, { count: 0, until: now + 60000 })
+    check(++limits.get(key).count <= max, '请求频繁，请稍后重试', 429)
+  }
+  async function download(res) {
+    check(!backingUp, '正在备份，请稍后再试', 409)
+    backingUp = true
+    const file = join(dir, `backup-${randomUUID()}.sqlite`)
+    try {
+      await backup(store.db, file)
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="simpost.sqlite"' })
+      await pipeline(createReadStream(file), res)
+    } finally {
+      backingUp = false
+      if (existsSync(file)) unlinkSync(file)
+    }
+  }
+  async function web(req, res, url, f) {
+    const { method, headers, socket: connection } = req
+    let { pathname: path } = url
+    const ip = connection.remoteAddress
+    const origin = new URL(`http${connection.encrypted ? 's' : ''}://${config.host}:${connection.localPort}`)
+    check(allowed(ip) && [origin.host, `${config.host}:${connection.localPort}`].includes(headers.host), '地址不允许', 403)
+    check(!headers.origin || headers.origin === origin.origin, '拒绝跨源请求', 403)
+    if (path.startsWith('/api/webhook/sms')) {
+      rate('ingest:' + ip, 120)
+      check(receiver && !closing, '服务尚未就绪', 409)
+      return receiver.ingest(req, url)
+    }
+    check(connection.encrypted && connection.localPort === adminPort, '仅提供短信接收', 404)
+    const asset = path === '/' ? '/index.html' : path
+    if (method === 'GET' && assets.has(asset)) {
+      const data = readFileSync(new URL('../public' + asset, import.meta.url))
+      res.writeHead(200, { 'Content-Type': assets.get(asset) + '; charset=utf-8' })
+      return res.end(data)
+    }
+    check(!headers['sec-fetch-site'] || ['same-origin', 'none'].includes(headers['sec-fetch-site']), '拒绝跨源请求', 403)
+    const sid = headers.cookie?.split(/;\s*/).find(s => s.startsWith(cookie + '='))?.slice(cookie.length + 1)
+    const setCookie = (id, age) => res.setHeader('Set-Cookie', `${cookie}=${id}; HttpOnly; Secure; SameSite=Strict; Path=/api/; Max-Age=${age}`)
+    if (method === 'POST' && path === '/api/login') {
+      rate('login:' + ip, 10)
+      const data = await body(req)
+      check(!busy, '请稍后登录', 429)
+      busy = true
+      try { check(await authenticate(data.password, config.auth), '密码不正确', 401) } finally { busy = false }
+      const id = randomBytes(32).toString('hex')
+      sessions.delete(sid)
+      if (sessions.size >= 64) sessions.delete(sessions.keys().next().value)
+      sessions.set(id, Date.now() + ttl * 1000)
+      setCookie(id, ttl)
+      return { ok: true }
+    }
+    check(active(sid), '请重新登录', 401)
+    // Scope each request explicitly; opening a demo tab cannot switch a live tab.
+    const preview = path.startsWith('/api/demo/')
+    if (preview) {
+      path = '/api/' + path.slice('/api/demo/'.length)
+      if (method === 'POST' && path === '/api/reset') {
+        await body(req)
+        rate('reset:' + ip, 10)
+        const old = demo
+        loadDemo()
+        await old?.close()
+        return { ok: true }
+      }
+      check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?)$/.test(path), '演示模式不提供此操作', 404)
+      if (!demo) loadDemo()
+    }
+    if (path === '/api/receive' || path.startsWith('/api/receive/')) {
+      if (path === '/api/receive/test') rate('test:' + ip, 10)
+      const data = method === 'GET' ? null : await body(req, path === '/api/receive/preview' ? 160 * 1024 : 16384)
+      check(active(sid) && !closing, '请重新登录', 401)
+      return (preview ? demoReceiver : receiver).api(path, method, data)
+    }
+    if (method === 'GET') {
+      const inbox = preview ? demo : store
+      const channels = preview ? demoReceiver : receiver
+      if (path === '/api/summary') return { ...inbox.summary(), demo: preview,
+        reception: channels.transport(), mqtt: channels.status() }
+      if (path === '/api/messages') return inbox.list(f)
+      const message = /^\/api\/messages\/(\d+)$/.exec(path)
+      if (message) return inbox.getMessage(integer(message[1]))
+      if (path === '/api/events') {
+        check(streams.size < 64, '实时连接过多', 429)
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' })
+        res.write(': connected\n\n')
+        streams.set(res, sid)
+        res.on('close', () => streams.delete(res))
+        return
+      }
+      if (path === '/api/backup') return download(res)
+      if (path === '/api/export.csv' || path === '/api/export.xlsx') {
+        const excel = path.endsWith('xlsx')
+        const file = (excel ? xlsx : csv)(inbox.exportRows(f))
+        res.writeHead(200, { 'Content-Disposition': `attachment; filename="simpost${preview ? '-demo' : ''}.${excel ? 'xlsx' : 'csv'}"`,
+          'Content-Type': excel ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8' })
+        return res.end(file)
+      }
+    } else {
+      const data = await body(req)
+      const inbox = preview ? demo : store
+      if (method === 'POST' && path === '/api/logout') {
+        sessions.delete(sid); setCookie('', 0); broadcast(true)
+        return { ok: true }
+      }
+      if (method === 'PUT' && path === '/api/settings') return store.saveSettings(data)
+      if (method === 'PUT' && path === '/api/rules') return inbox.saveRules(data.rules)
+      if (method === 'POST' && path === '/api/read-all') return inbox.readAll(data.filters)
+      if (method === 'POST' && path === '/api/devices') return store.device('create', data.id, data)
+      const device = /^\/api\/devices\/([\w-]+)(\/rotate)?$/.exec(path)
+      if (device && method === 'PATCH' && !device[2]) return store.device('update', device[1], data)
+      if (device && method === 'POST' && device[2]) return store.device('rotate', device[1], data)
+      const message = /^\/api\/messages\/(\d+)$/.exec(path)
+      if (message && ['PATCH', 'DELETE'].includes(method)) return inbox.editMessage(integer(message[1]), method === 'PATCH' ? data : null)
+    }
+    check(false, '未找到接口', 404)
+  }
+  async function listen(server, address, permanent = true) {
+    if (permanent) servers.push(server)
+    server.maxConnections = 128
+    server.requestTimeout = 20000
+    server.headersTimeout = 10000
+    server.listen(address)
+    await once(server, 'listening')
+    return server.address()
+  }
+  async function bind(secure, port) {
+    const server = secure ? https.createServer(tls, handle(web)) : http.createServer(handle(web))
+    await listen(server, { host: config.host, port }, false)
+    return { close() { server.close(); server.closeAllConnections() } }
+  }
+  async function close() {
+    if (closing) return
+    closing = true
+    clearInterval(interval); clearInterval(notifyTimer); broadcast()
+    await receiver?.close()
+    await Promise.all(servers.map(server => new Promise(resolve => {
+      server.close(resolve)
+      server.closeAllConnections()
+    })))
+    await demo?.close()
+    await store.close()
+  }
+  try {
+    const reader = http.createServer(handle((req, res, url, f) => {
+      check(req.method === 'GET' && url.pathname.startsWith('/v1/'), '只支持本机只读查询', 404)
+      return store.query(url.pathname.slice(4), f)
+    }))
+    await listen(reader, { path: socket })
+    chmodSync(socket, 0o600)
+    const address = await listen(https.createServer(tls, handle(web)), { host: config.host, port: config.port })
+    adminPort = address.port
+    receiver = createReceiver({ store, config, adminPort, bind, changed: broadcast,
+      persist: file ? configWriter(file, config) : () => {} })
+    await receiver.start()
+    let previous = ''
+    interval = setInterval(() => {
+      for (const [key, entry] of limits) if (entry.until <= Date.now()) limits.delete(key)
+      for (const id of sessions.keys()) if (!active(id)) sessions.delete(id)
+      broadcast(true)
+    }, 15000)
+    notifyTimer = setInterval(async () => {
+      try {
+        await store.tick()
+        const current = JSON.stringify([receiver.status(), store.notifyStatus()])
+        if (current !== previous) broadcast()
+        previous = current
+      } catch (e) { console.error('提醒处理失败', e.code || e.name) }
+    }, 30000)
+    return { address, socket, close, get ingest() {
+      const r = receiver.transport()
+      return r.httpEnabled ? { address: config.host, family: 'IPv4', port: r.httpPort } : null
+    } }
+  } catch (e) { await close(); throw e }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.umask(0o077)
+  try {
+    const app = await start(readConfig(), dataDir, configPath)
+    console.log(`Simpost https://${app.address.address}:${app.address.port}/`)
+    for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void app.close() })
+  } catch (e) { console.error('Simpost 启动失败', e.code || e.message); process.exitCode = 1 }
+}

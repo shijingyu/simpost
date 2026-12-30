@@ -1,0 +1,58 @@
+# Web API 与集成约定
+
+除[设备接收接口](ingest.md)外，下列 `/api/` 路径都仅在 HTTPS 管理端口可用。只接收服务器 IP 对应的 Host，不启用跨站访问。使用 UTF-8 JSON；修改请求（包括 DELETE）都带 `Content-Type: application/json`，无参数时传 `{}`。成功状态码 `200`；错误响应为 `{"error":"说明"}`，常见 `400` 格式、`401` 凭据、`403` 来源、`404` 不存在、`409` 冲突、`413` 超限、`429` 频率过高。
+
+| 方法与路径 | 请求或结果 |
+| --- | --- |
+| `POST /api/login` | `{"password":"管理员密码"}` → `{"ok":true}`，返回 HttpOnly、Secure、SameSite=Strict 会话 Cookie；同一 IP 每分钟 10 次登录尝试。 |
+| `POST /api/logout` | 注销当前会话；重启服务使所有会话失效。 |
+| `GET /api/summary` | 全局 `total`、`today`、`unread`、`starred`、`categories`、`parcels`、`recentParcels`、`devices`、`cards`、`mqtt`、`notify`、`settings`、`timezone`。 |
+| `GET /api/messages` | 分页筛选，返回 `{total,items}`，接收时间倒序、同时间按本机 ID 倒序。 |
+| `GET /api/messages/:id` | 单条已入库短信的当前详情，删除后返回 404。查看不改变已读状态。 |
+| `GET /api/events` | SSE；`data: changed` 仅表示需重新拉取，注释帧为心跳。 |
+| `PATCH /api/messages/:id` | `{"isRead":true,"starred":false}`，可只传其中一项。 |
+| `DELETE /api/messages/:id` | 不可撤销。不会删除已生成的备份、导出和外部会话副本。 |
+| `POST /api/read-all` | `{"filters":{"category":"telecom"}}`，作用于所有匹配分页；空对象 `{"filters":{}}` 表示全部。 |
+| `GET /api/export.csv`、`GET /api/export.xlsx` | 导出当前筛选全部分页，含原文。优先 XLSX（所有单元格按文本写入）；CSV 对常见公式前缀加单引号，导入时仍请关闭公式执行。 |
+| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要、偏好和通知队列；不含管理员口令、TLS 私钥或微信令牌。 |
+| `POST /api/devices` | `{"id":"lte1","name":"网关一","mapping":{}}` → `{id,token}`。设备 ID 创建后不可变。 |
+| `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`；新映射整体替换旧映射。禁用后保留历史。 |
+| `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效。无法找回遗失的密钥。 |
+| `PUT /api/settings` | 替换[完整通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
+| `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
+
+短信筛选参数：`q`（发件人或正文包含，最长 128）、`deviceId`、`sim`、`from` / `to`（`YYYY-MM-DD`，按服务时区含当天）、`category`（`telecom/parcel/otp/bank/ad/risk/other`）、`unread=1`、`starred=1`。只有分页接口使用 `limit`（1–100，默认 30）与 `offset`（从 0 开始）。设备接收接口每来源 IP 每分钟 120 次。
+
+短信字段：`id, deviceId, sim, sender, content, receivedAt, category, balance, dataMB, pickupCode, courier, risk, isRead, starred`。时间为 Unix 毫秒；`isRead` 与 `starred` 在响应中是 0 或 1。未提取的字段为 `null`。每个卡片的 `balanceAt` 和 `dataAt` 可能不同，不能用 `lastSeen` 代替它们。不要将 Web 登录口令或管理 Cookie 发给模型、4G 模块、其他 HTTP 服务或公开脚本。
+
+第三方 AI 客户端请使用 [MCP](mcp.md)，不是此管理 API。`sms_balance` 在筛选范围内按设备和 SIM 返回每项最新值；如果要看每次通知，改用 `sms_list` 且 `category=telecom`。`sms_search` 按服务端的原文或脱敏设置搜索。请使用 `sms_devices` 返回值过滤。
+
+## 接收设置
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/receive` | 返回 `revision`、`adminPort`、接收设置、MQTT `status` 与最近 100 条 `logs`。不返回保存的 MQTT 密码。 |
+| `PUT /api/receive` | 携带当前 `revision`、`httpsEnabled`、`httpsPort`、`httpEnabled`、`httpPort`、`allowGet`、`allowPost`、`mqtt`，返回更新后的配置视图。开启明文 HTTP 或 MQTT 时要求 `confirmPlain: true`。旧版本或端口被占用返回 409。 |
+| `POST /api/receive/test` | `{mqtt}`：临时连接 MQTT 5，验证订阅后断开；每 IP 每分钟最多 10 次。 |
+| `POST /api/receive/preview` | `{deviceId,format,payload,mapping}`：`format` 取 `json/form/text/get/mqtt`，`payload` 为字符串，映射可省略。返回 `{message,category,fields}`，不验证设备密钥、不访问输入网址、不入库。 |
+| `PUT /api/receive/mapping` | `{deviceId,mapping}`：只替换指定设备的映射，传空对象恢复默认别名。 |
+
+`mqtt` 字段包括 `enabled,host,port,username,topicPrefix`。读取时 `passwordSet` 表示是否保存过密码。写入时省略 `password` 保留，传空字符串明确清除；修改主机、端口或用户名不能复用旧密码。[接入方式和端口限制](ingest.md)
+
+## 演示收件箱
+
+访问 `/?demo=1`，沿用管理员登录和退出接口。其他请求按路径选择数据库，不会将同一浏览器的正式标签页切换到演示模式。只有以下接口支持 `/api/demo/` 前缀：
+
+- `GET summary`（返回 `demo: true`）、`GET messages`、`GET messages/:id`、`GET export.csv`、`GET export.xlsx`，筛选方式同正式收件箱。
+- `PATCH messages/:id`、`DELETE messages/:id`、`POST read-all`、`PUT rules` 只操作内存样例。
+- 上述 `receive` 系列接口均可在演示前缀使用，只操作内存中的演示设置和映射，MQTT 测试只校验参数并返回 `simulated: true`。
+- `POST /api/demo/reset`，JSON 请求体 `{}`，恢复 [48 条样例](../examples/sms.json) 与 4 条预设规则。演示状态由整个进程共享，重启后同样恢复初始状态。
+
+演示接口不提供外部上报、设备管理写入、通知设置、备份或事件流。它不是匿名访客模式，不要为分享演示而提供管理员密码。
+
+## 自定义提取规则
+
+登录后选择 **收件箱 → 提取规则 → 添加规则**。例如，将名称设为“预约编号”，正则框填写 `预约编号[：:]?\s*([A-Z0-9-]+)`，测试内容填 `预约编号：AB-0028`，点击“测试匹配”，预览应为 `AB-0028`。保存后，手机和电脑在新旧短信上均可使用。点击提取出的字段只复制值，不含字段名称；话费和流量包含单位。点击正文可查看整条消息、复制发件人或全文。剪贴板可能被系统同步，请妥善使用。
+
+- 采用浏览器 JavaScript 正则（`giu`，全局、忽略大小写、Unicode），表达式不加首尾斜杠。提取第一捕获组；无捕获组则取整体。每条短信每项最多 3 个不同结果，空串及超过 256 字符的匹配会被忽略；不自动打开链接。
+- 至多 12 条规则，每条名称 1–16 字符、表达式 1–200 字符。规则本身存入服务器数据库，测试文本不上传。匹配运行于独立 Web Worker，单条规则在当前页超时会跳过，不影响服务端入库。自定义结果不会被写回短信、MCP 或微信通知。
