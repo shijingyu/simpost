@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="542" viewBox="0 0 840 542" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">简信 Simpost 内网部署架构</title>
+  <desc id="desc">浏览器通过 8088 管理短信，手机或网关可通过独立的 8089 端口上报短信，AI 客户端通过 8090 的 /mcp 查询和请求发送。简信在 Linux 主机上使用 SQLite 存储短信，实际发送需开启直发并配置发送网关。</desc>
+  <style>
+    text { font-family: 'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif; fill:#173b3b; font-size:18px; text-anchor:middle }
+    .name { font-size:23px; font-weight:600 }
+    .sub { fill:#476362; font-size:17px }
+    .port { font: bold 22px Menlo,Consolas,monospace }
+    .line { fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:2.7 }
+    .card { fill:white; stroke:#d4e4e2; stroke-width:1.5 }
+    .left { text-anchor:start }
+  </style>
+  <defs>
+    <path id="arrow" d="M-6 -6 0 0 6 -6"/>
+  </defs>
+  <rect width="840" height="542" rx="22" fill="#eff6f5"/>
+  <g class="card">
+    <rect x="24" y="24" width="252" height="166" rx="16"/>
+    <rect x="294" y="24" width="252" height="166" rx="16"/>
+    <rect x="564" y="24" width="252" height="166" rx="16"/>
+  </g>
+  <!-- Web, inbound Webhook and MCP are separate trust boundaries. -->
+  <g transform="translate(150 0)" color="#1961a3">
+    <g class="line" transform="translate(0 62)">
+      <rect x="-19" y="-15" width="38" height="30" rx="4"/><path d="M-18 -6H18M-13 -10.5h1m5 0h1M-10 1H9M-10 8H1"/>
+    </g>
+    <text y="111" class="name">浏览器</text><text y="147" class="sub">Web 管理后台</text>
+    <rect x="-67" y="169" width="134" height="42" rx="21" fill="#dceefe"/>
+    <text class="port" y="198" fill="currentColor" style="fill:currentColor">8088</text>
+    <g class="line"><path d="M0 222v44"/><use href="#arrow" y="266"/><use href="#arrow" transform="translate(0 222) rotate(180)"/></g>
+    <text x="16" y="251" class="sub left">管理</text>
+  </g>
+  <g transform="translate(420 0)" color="#027963">
+    <g class="line" transform="translate(0 62)">
+      <rect x="-14" y="-20" width="25" height="40" rx="5"/><path d="M-5 14h7M-5 -14h7"/>
+      <rect x="-3" y="-8" width="24" height="17" rx="3" fill="white"/><path d="M-2 -6 9 2 20 -6"/>
+    </g>
+    <text y="111" class="name">手机 / 4G 网关</text><text y="147" class="sub">Webhook 独立收件示例</text>
+    <rect x="-67" y="169" width="134" height="42" rx="21" fill="#cff3e8"/>
+    <text class="port" y="198" style="fill:currentColor">8089</text>
+    <g class="line"><path d="M0 222v44"/><use href="#arrow" y="266"/></g>
+    <text x="16" y="251" class="sub left">上报</text>
+  </g>
+  <g transform="translate(690 0)" color="#6b48ad">
+    <g class="line" transform="translate(0 62)">
+      <rect x="-18" y="-11" width="36" height="27" rx="8"/><path d="M0 -11v-7M-7 0v4M7 0v4M-23 0v5M23 0v5"/><circle cy="-19" r="2"/>
+    </g>
+    <text y="111" class="name">AI 客户端</text><text y="147" class="sub">Streamable HTTP MCP</text>
+    <rect x="-89" y="169" width="178" height="42" rx="21" fill="#ebe3fd"/>
+    <text class="port" y="198" style="fill:currentColor">8090/mcp</text>
+    <g class="line"><path d="M0 222v44"/><use href="#arrow" y="266"/><use href="#arrow" transform="translate(0 222) rotate(180)"/></g>
+    <text x="16" y="251" class="sub left">查询 / 发送</text>
+  </g>
+  <rect x="24" y="277" width="792" height="100" rx="16" fill="#103f3e"/>
+  <g class="line" color="#8cecd4" transform="translate(73 327)">
+    <rect x="-21" y="-16" width="42" height="32" rx="6"/><path d="M-19 -12 0 2 19 -12"/>
+  </g>
+  <text x="118" y="321" class="left" style="font-size:26px;font-weight:600;fill:white">简信 · Simpost</text>
+  <text x="118" y="352" class="left" style="fill:#c0e4dd;font-size:17px">Linux 主机（如 N1）</text>
+  <path d="M348 297v60" stroke="#42706b"/>
+  <text x="385" y="321" class="left" style="font-weight:600;fill:white;font-size:20px">MCP 完整连接：8 个查询工具 + sms_send</text>
+  <text x="385" y="352" class="left" style="fill:#c0e4dd;font-size:17px">只读令牌仅允许查询，不能发送短信</text>
+  <g class="line" color="#527a75">
+    <path d="M217 387v38M623 387v38"/><use href="#arrow" transform="translate(217 387) rotate(180)"/><use href="#arrow" x="217" y="425"/><use href="#arrow" x="623" y="425"/>
+  </g>
+  <g class="card">
+    <rect x="24" y="435" width="386" height="86" rx="15"/><rect x="430" y="435" width="386" height="86" rx="15"/>
+  </g>
+  <g class="line" color="#027963" transform="translate(72 478)">
+    <ellipse cy="-12" rx="17" ry="6"/><path d="M-17 -12v24a17 6 0 0 0 34 0v-24M-17 0a17 6 0 0 0 34 0"/>
+  </g>
+  <text x="111" y="474" class="left name">SQLite 收件箱</text><text x="111" y="502" class="left sub">本地存储 · 去重 · 历史查询</text>
+  <g class="line" color="#027963" transform="translate(478 478)">
+    <path d="M-20 -2 19 -18 7 19 -2 5Z M-2 5 19 -18"/>
+  </g>
+  <text x="517" y="474" class="left name">发送网关 → 指定 SIM 卡</text><text x="517" y="502" class="left sub">需启用发送线路和直发总开关</text>
+</svg>
