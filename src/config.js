@@ -50,7 +50,8 @@ export function readConfig() {
   const port = v => Number.isInteger(v) && v > 0 && v < 65536
   if (!port(c.port) || (c.httpIngestPort !== 0 && (!port(c.httpIngestPort) || c.port === c.httpIngestPort))) throw new Error('监听端口无效')
   if (!/^[a-f0-9]{32}$/.test(c.auth?.salt) || !/^[a-f0-9]{64}$/.test(c.auth?.digest)) throw new Error('请重置管理员密码')
-  if (!c.timezone || !isAbsolute(c.tls.cert) || !isAbsolute(c.tls.key)) throw new Error('缺少时区或 TLS 绝对路径')
+  if (c.httpOnly !== undefined && typeof c.httpOnly !== 'boolean') throw new Error('httpOnly 必须为布尔值')
+  if (!c.timezone || (!c.httpOnly && (!isAbsolute(c.tls?.cert || '') || !isAbsolute(c.tls?.key || '')))) throw new Error('缺少时区或 TLS 绝对路径')
   new Intl.DateTimeFormat('zh-CN', { timeZone: c.timezone })
   return c
 }

@@ -33,7 +33,9 @@ export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly
   const notice = text => div('warning', icon('risk'), span('', text));
   const select = (name, choices, label) => el('select', {name, 'aria-label': label},
     choices.map(([value, text]) => el('option', {value}, text)));
-  const protocol = select('protocol', [['https', 'HTTPS'], ['http', 'HTTP']], '示例协议');
+  const httpOnly = settings().httpOnly;
+  const protocol = select('protocol', httpOnly ? [['http', 'HTTP']] : [['https', 'HTTPS'], ['http', 'HTTP']], '示例协议');
+  protocol.disabled = !!httpOnly;
   const method = select('method', Object.entries(formats).filter(([key]) => key !== 'mqtt'), '示例格式');
   const slots = select('exampleSlot', (device.sims || []).map(s => [s.sim, s.sim]), '示例卡槽');
   const blocks = div('webhook-blocks'), keyState = div('webhook-key');
@@ -54,7 +56,7 @@ export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly
     const parts = [];
     if (!(secure ? r.httpsEnabled : r.httpEnabled) || !(format === 'get' ? r.allowGet : r.allowPost)) {
       parts.push(notice('该协议或请求方式尚未开启，以下仅为示例。'));
-    } else if (!secure) parts.push(notice('HTTP 会明文传输密钥和短信，请优先使用 HTTPS。'));
+    } else if (!secure) parts.push(notice('HTTP 会明文传输密钥和短信，仅限可信隔离内网。'));
     if (data === null || (format === 'text' && ((mapping.content && mapping.content !== 'content') ||
       mapping.sender?.includes('.') || mapping.sim?.includes('.')))) {
       parts.push(notice('此格式无法表示当前字段映射，请改用 JSON 或调整映射。'));
@@ -71,7 +73,7 @@ export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly
   }
   function defaults() {
     const r = settings();
-    protocol.value = !r.httpsEnabled && r.httpEnabled ? 'http' : 'https';
+    protocol.value = httpOnly || (!r.httpsEnabled && r.httpEnabled) ? 'http' : 'https';
     method.value = !r.allowPost && r.allowGet ? 'get' : 'json';
     draw();
   }
@@ -148,7 +150,8 @@ export function mountReceive(ui) {
     const current = () => devices.find(d => d.id === device.value);
     let dirty = false, statusRequest = 0;
     const tabs = div('rc-tabs');
-    const nav = [['web', 'server', 'HTTP(S)', '与 Webhook'], ['mqtt', 'telecom', 'MQTT'],
+    const webLabel = saved.httpOnly ? 'HTTP' : 'HTTP(S)';
+    const nav = [['web', 'server', webLabel, '与 Webhook'], ['mqtt', 'telecom', 'MQTT'],
       ['preview', 'filter', '解析测试', '与字段映射'], ['logs', 'calendar', '接收日志']];
     for (const [key, symbol, name, long] of nav) {
       const tab = btn(name, symbol, () => show(key), 'rc-tab');
@@ -172,14 +175,15 @@ export function mountReceive(ui) {
     const https = checkbox('httpsEnabled', saved.httpsEnabled), http = checkbox('httpEnabled', saved.httpEnabled);
     const shared = checkbox('shared', saved.httpsPort === saved.adminPort);
     const securePort = port('httpsPort', shared.checked ? '' : saved.httpsPort);
-    const plainPort = port('httpPort', saved.httpPort || (saved.adminPort === 8089 ? 8090 : 8089));
+    const plainPort = port('httpPort', saved.httpPort, saved.httpOnly ? 1 : 1024);
     const httpsPort = () => shared.checked ? saved.adminPort : securePort.valueAsNumber;
     const post = checkbox('allowPost', saved.allowPost), get = checkbox('allowGet', saved.allowGet);
     const webFields = div('rc-web',
-      toggle('HTTPS 接收', '推荐使用，转发设备需信任服务器证书。', https),
-      div('inset', check(`与管理端共用端口 ${saved.adminPort}`, shared), field('独立 HTTPS 端口', securePort, '1024–65535，仅用于接收短信。')),
-      toggle('HTTP 接收', '仅供不支持 HTTPS 的旧设备使用。', http),
-      div('inset', field('独立 HTTP 端口', plainPort, '不能与管理端或正在使用的 HTTPS 端口相同。')),
+      saved.httpOnly ? null : toggle('HTTPS 接收', '推荐使用，转发设备需信任服务器证书。', https),
+      saved.httpOnly ? null : div('inset', check(`与管理端共用端口 ${saved.adminPort}`, shared), field('独立 HTTPS 端口', securePort, '1024–65535，仅用于接收短信。')),
+      toggle('HTTP 接收', saved.httpOnly ? '关闭接收不会关闭管理后台。' : '仅供不支持 HTTPS 的旧设备使用。', http),
+      div('inset', field(saved.httpOnly ? 'HTTP 接收端口' : '独立 HTTP 端口', plainPort,
+        saved.httpOnly ? `填写 ${saved.adminPort} 与后台共用，或指定独立端口（1024–65535），仅用于接收短信。` : '不能与管理端或正在使用的 HTTPS 端口相同。')),
       div('inset rc-methods', el('h3', {}, '允许的请求方式'), div('actions', check('POST', post), check('GET', get)),
         el('small', {}, 'GET 的短信内容可能留在网址记录中，优先使用 POST。')));
     const m = saved.mqtt;
@@ -225,7 +229,7 @@ export function mountReceive(ui) {
       logs.hidden = key !== 'logs';
       webFields.hidden = key !== 'web';
       mqttFields.hidden = key !== 'mqtt';
-      settingsTitle.firstElementChild.textContent = key === 'web' ? 'HTTP(S) 接收' : 'MQTT 连接';
+      settingsTitle.firstElementChild.textContent = key === 'web' ? `${webLabel} 接收` : 'MQTT 连接';
       guides.children[0].hidden = key !== 'web';
       guides.children[1].hidden = guides.children[2].hidden = key !== 'mqtt';
       if (key === 'web') {
@@ -243,7 +247,7 @@ export function mountReceive(ui) {
       payload.focus();
     }
     function openGuide() {
-      guide = webhookGuide(ui, current(), () => ({httpsEnabled: https.checked, httpEnabled: http.checked,
+      guide = webhookGuide(ui, current(), () => ({httpOnly: saved.httpOnly, httpsEnabled: https.checked, httpEnabled: http.checked,
         httpsPort: httpsPort(), httpPort: plainPort.valueAsNumber, allowPost: post.checked, allowGet: get.checked}),
       {sampleOnly: !summary.devices.length, trySample});
       webGuide.replaceChildren(guide.root);
@@ -264,7 +268,7 @@ export function mountReceive(ui) {
         (host.value.trim() !== original.host || mqttPort.valueAsNumber !== original.port || username.value !== original.username);
     }
     function syncControls() {
-      securePort.closest('label').hidden = shared.checked;
+      if (!saved.httpOnly) securePort.closest('label').hidden = shared.checked;
       plainPort.closest('.inset').hidden = !http.checked;
       clearLabel.hidden = !saved.mqtt.passwordSet;
       password.disabled = clear.checked;
@@ -308,10 +312,11 @@ export function mountReceive(ui) {
       run(save, async () => {
         saveError.textContent = '';
         try {
-          if ((!shared.checked && !securePort.validity.valid) || (http.checked && !plainPort.validity.valid)) {
+          const validHttp = plainPort.validity.valid && (plainPort.valueAsNumber >= 1024 || plainPort.valueAsNumber === saved.adminPort);
+          if ((!shared.checked && !securePort.validity.valid) || (http.checked && !validHttp)) {
             show('web'); throw new Error('独立端口须为 1024–65535 的整数。');
           }
-          if (http.checked && (plainPort.valueAsNumber === saved.adminPort || (https.checked && plainPort.valueAsNumber === httpsPort()))) {
+          if (!saved.httpOnly && http.checked && (plainPort.valueAsNumber === saved.adminPort || (https.checked && plainPort.valueAsNumber === httpsPort()))) {
             show('web'); throw new Error('HTTP 端口不能与管理端或 HTTPS 端口相同。');
           }
           if ((https.checked || http.checked) && !(get.checked || post.checked)) {
@@ -321,7 +326,7 @@ export function mountReceive(ui) {
           let broker;
           try { broker = mqttData(); } catch (error) { show('mqtt'); throw error; }
           const data = {revision: saved.revision, httpsEnabled: https.checked, httpsPort: httpsPort(),
-            httpEnabled: http.checked, httpPort: plainPort.validity.valid ? plainPort.valueAsNumber : saved.httpPort,
+            httpEnabled: http.checked, httpPort: validHttp ? plainPort.valueAsNumber : saved.httpPort,
             allowPost: post.checked, allowGet: get.checked, mqtt: broker, confirmPlain: confirm.checked};
           settings.disabled = true;
           save.textContent = '保存中…';

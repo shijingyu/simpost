@@ -121,7 +121,12 @@ function report(error) {
   else toast(message);
 }
 const demoMode = new URLSearchParams(location.search).get('demo') === '1';
-const signIn = $('signin');
+// Never render a password field on the successful POST redirect, even while summary loads.
+const signIn = $('signin-template').content.querySelector('form');
+signIn.querySelectorAll('[data-icon]').forEach(node => node.append(icon(node.dataset.icon)));
+if (location.protocol === 'http:') {
+  document.querySelector('.login-panel .privacy').replaceChildren(icon('risk'), 'HTTP 明文连接，仅限可信内网');
+}
 signIn.elements.demo.value = demoMode ? '1' : '0';
 const loginResult = new URLSearchParams(location.search).get('signin');
 if (loginResult) history.replaceState(null, '', demoMode ? '/?demo=1' : '/');
@@ -200,7 +205,7 @@ function showLogin(reason = '') {
   $('login-error').textContent = reason;
   document.title = '登录 · 简信';
 }
-$('reveal').addEventListener('click', event => {
+signIn.querySelector('#reveal').addEventListener('click', event => {
   const eye = event.currentTarget, password = signIn.elements.password;
   const show = password.type === 'password';
   password.type = show ? 'text' : 'password';
@@ -232,8 +237,6 @@ function connection(online) {
 }
 async function start() {
   summary = await api('summary');
-  signIn.remove();
-  signIn.elements.password.value = '';
   $('boot').hidden = $('login').hidden = true;
   $('shell').hidden = false;
   navigate('inbox');

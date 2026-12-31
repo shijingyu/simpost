@@ -23,7 +23,6 @@ assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
 assets.set('/send.js', 'text/javascript')
 assets.set('/send.css', 'text/css')
-const cookie = '__Secure-simpost'
 function json(res, value, code = 200) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(value))
@@ -93,10 +92,14 @@ export async function start(config, dir = dataDir, file = null) {
   const socket = join(dir, 'reader.sock'), sendSocket = join(dir, 'sender.sock')
   await prepareSocket(socket)
   await prepareSocket(sendSocket)
-  const tls = { key: readFileSync(config.tls.key), cert: readFileSync(config.tls.cert), minVersion: 'TLSv1.2' }
+  // Only an explicit operator setting permits plaintext. Never fall back on a TLS failure.
+  const httpOnly = config.httpOnly === true
+  const tls = httpOnly ? null : { key: readFileSync(config.tls.key), cert: readFileSync(config.tls.cert), minVersion: 'TLSv1.2' }
+  const cookie = httpOnly ? 'simpost-http' : '__Secure-simpost'
+  const sessionSalt = salt => httpOnly ? 'http:' + salt : salt
   let auth = config.auth
   const persist = file ? configWriter(file, config) : null
-  const sessions = openSessions(dir, auth.salt), streams = new Map(), limits = new Map(), servers = []
+  const sessions = openSessions(dir, sessionSalt(auth.salt)), streams = new Map(), limits = new Map(), servers = []
   const { active } = sessions
   let closing = false, busy = false, backingUp = false, interval, notifyTimer, receiver, adminPort
   function broadcast(heartbeat = false) {
@@ -110,7 +113,7 @@ export async function start(config, dir = dataDir, file = null) {
   let demo, demoReceiver, demoSender
   function loadDemo() {
     demo = createDemo(config.timezone)
-    demoReceiver = createReceiver({ store: demo, demo: true, adminPort: 8088 })
+    demoReceiver = createReceiver({ store: demo, demo: true, adminPort: 8088, config: { httpOnly } })
     demoSender = createSender({ demo: true })
   }
   function rate(key, max) {
@@ -143,7 +146,7 @@ export async function start(config, dir = dataDir, file = null) {
       check(receiver && !closing, '服务尚未就绪', 409)
       return receiver.ingest(req, url)
     }
-    check(connection.encrypted && connection.localPort === adminPort, '仅提供短信接收', 404)
+    check(connection.localPort === adminPort && !!connection.encrypted === !httpOnly, '仅提供短信接收', 404)
     const asset = path === '/' ? '/index.html' : path
     if (method === 'GET' && assets.has(asset)) {
       if (asset === '/index.html') res.setHeader('Referrer-Policy', 'same-origin')
@@ -153,7 +156,7 @@ export async function start(config, dir = dataDir, file = null) {
     }
     check(!headers['sec-fetch-site'] || ['same-origin', 'none'].includes(headers['sec-fetch-site']), '拒绝跨源请求', 403)
     const sid = headers.cookie?.split(/;\s*/).find(s => s.startsWith(cookie + '='))?.slice(cookie.length + 1)
-    const setCookie = (id, age) => res.setHeader('Set-Cookie', `${cookie}=${id}; HttpOnly; Secure; SameSite=Strict; Path=/api/; Max-Age=${age}`)
+    const setCookie = (id, age) => res.setHeader('Set-Cookie', `${cookie}=${id}; HttpOnly;${httpOnly ? '' : ' Secure;'} SameSite=Strict; Path=/api/; Max-Age=${age}`)
     if (method === 'POST' && (path === '/api/login' || path === '/api/signin')) {
       const form = path === '/api/signin'
       if (form) check(headers.origin === origin.origin, '登录来源不正确', 403)
@@ -259,7 +262,7 @@ export async function start(config, dir = dataDir, file = null) {
           check(active(sid) && !closing, '请重新登录', 401)
           persist({ auth: next })
           auth = next
-          sessions.reset(next.salt); setCookie('', 0); broadcast(true)
+          sessions.reset(sessionSalt(next.salt)); setCookie('', 0); broadcast(true)
         } finally { busy = false }
         return { ok: true }
       }
@@ -327,7 +330,8 @@ export async function start(config, dir = dataDir, file = null) {
     }))
     await listen(writer, { path: sendSocket })
     chmodSync(sendSocket, 0o600)
-    const address = await listen(https.createServer(tls, handle(web)), { host: config.host, port: config.port })
+    const admin = httpOnly ? http.createServer(handle(web)) : https.createServer(tls, handle(web))
+    const address = await listen(admin, { host: config.host, port: config.port })
     adminPort = address.port
     receiver = createReceiver({ store, config, adminPort, bind, changed: broadcast,
       persist: persist || (() => {}) })
@@ -356,8 +360,9 @@ export async function start(config, dir = dataDir, file = null) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   process.umask(0o077)
   try {
-    const app = await start(readConfig(), dataDir, configPath)
-    console.log(`Simpost https://${app.address.address}:${app.address.port}/`)
+    const config = readConfig()
+    const app = await start(config, dataDir, configPath)
+    console.log(`Simpost ${config.httpOnly ? 'http' : 'https'}://${app.address.address}:${app.address.port}/`)
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void app.close() })
   } catch (e) { console.error('Simpost 启动失败', e.code || e.message); process.exitCode = 1 }
 }

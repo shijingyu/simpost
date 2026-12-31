@@ -37,12 +37,17 @@ function broker(input, previous) {
   return value
 }
 
-function validate(value, adminPort) {
+function validate(value, adminPort, httpOnly) {
   const { httpsEnabled, httpsPort, httpEnabled, httpPort, allowGet, allowPost } = value
   check([httpsEnabled, httpEnabled, allowGet, allowPost].every(v => typeof v === 'boolean'), '请检查接收开关')
   const port = n => Number.isInteger(n) && n >= 1024 && n <= 65535
-  check((httpsPort === adminPort || port(httpsPort)) && port(httpPort), '独立接收端口须在 1024–65535 之间')
-  check(!httpEnabled || (httpPort !== adminPort && (!httpsEnabled || httpsPort !== httpPort)), 'HTTP 端口不能与管理端口或 HTTPS 接收端口相同')
+  if (httpOnly) {
+    check(!httpsEnabled && httpsPort === adminPort, '纯 HTTP 模式不支持 HTTPS 接收')
+    check(httpPort === adminPort || port(httpPort), '独立接收端口须在 1024–65535 之间')
+  } else {
+    check((httpsPort === adminPort || port(httpsPort)) && port(httpPort), '独立接收端口须在 1024–65535 之间')
+    check(!httpEnabled || (httpPort !== adminPort && (!httpsEnabled || httpsPort !== httpPort)), 'HTTP 端口不能与管理端口或 HTTPS 接收端口相同')
+  }
   check(allowGet || allowPost || !(httpsEnabled || httpEnabled), '请至少选择一种请求方式')
   return { httpsEnabled, httpsPort, httpEnabled, httpPort, allowGet, allowPost }
 }
@@ -71,14 +76,17 @@ function eventLog(store, demo) {
 export function createReceiver({ store, config = {}, adminPort, bind, persist, demo = false, changed = () => {} }) {
   const { record, logs } = eventLog(store, demo)
   const options = config.reception || {}
-  let settings = validate({ httpsEnabled: options.httpsEnabled ?? true, httpsPort: options.httpsPort ?? adminPort,
-    httpEnabled: !!config.httpIngestPort, httpPort: config.httpIngestPort || options.httpPort || (adminPort === 8089 ? 8090 : 8089),
-    allowGet: options.allowGet ?? true, allowPost: options.allowPost ?? true }, adminPort)
+  const httpOnly = config.httpOnly === true
+  const channels = httpOnly ? { httpsEnabled: false, httpsPort: adminPort, httpEnabled: options.httpEnabled ?? true,
+    httpPort: config.httpIngestPort || (options.httpEnabled === false && options.httpPort) || adminPort }
+    : { httpsEnabled: options.httpsEnabled ?? true, httpsPort: options.httpsPort ?? adminPort,
+      httpEnabled: !!config.httpIngestPort, httpPort: config.httpIngestPort || options.httpPort || (adminPort === 8089 ? 8090 : 8089) }
+  let settings = validate({ ...channels, allowGet: options.allowGet ?? true, allowPost: options.allowPost ?? true }, adminPort, httpOnly)
   let mqtt = { enabled: false, host: '127.0.0.1', port: 1883, username: '', password: '', topicPrefix: 'simpost/sms', ...config.mqtt }
   let client, revision = randomUUID(), stopped = false, saving = false, testing = false
   let listeners = new Map()
   const status = () => client?.status() ?? { enabled: mqtt.enabled, connected: false, error: null }
-  const transport = () => ({ ...settings, adminPort })
+  const transport = () => ({ ...settings, adminPort, httpOnly })
   function snapshot() {
     const { enabled, host, port, username, topicPrefix } = mqtt
     return { ...transport(), revision, status: status(), logs,
@@ -104,9 +112,13 @@ export function createReceiver({ store, config = {}, adminPort, bind, persist, d
           pending.set(key, server)
         }
         check(!stopped, '服务正在关闭', 409)
-        if (!initial) persist({ httpIngestPort: next.httpEnabled ? next.httpPort : 0,
-          reception: { httpsEnabled: next.httpsEnabled, httpsPort: next.httpsPort, httpPort: next.httpPort,
-            allowGet: next.allowGet, allowPost: next.allowPost }, mqtt: nextBroker })
+        if (!initial) {
+          const { httpsEnabled, httpsPort, httpEnabled, httpPort, allowGet, allowPost } = next
+          const independent = httpPort === adminPort ? 0 : httpPort
+          persist({ httpIngestPort: httpEnabled ? independent : 0, mqtt: nextBroker,
+            reception: httpOnly ? { httpEnabled, httpPort: independent, allowGet, allowPost }
+              : { httpsEnabled, httpsPort, httpPort, allowGet, allowPost } })
+        }
       }
     } catch (error) {
       for (const server of added) server.close()
@@ -134,7 +146,7 @@ export function createReceiver({ store, config = {}, adminPort, bind, persist, d
     if (path === '/api/receive' && method === 'GET') return snapshot()
     if (path === '/api/receive' && method === 'PUT') {
       check(data.revision === revision, '接收设置已变更，请刷新后重试', 409)
-      const next = validate(data, adminPort)
+      const next = validate(data, adminPort, httpOnly)
       const nextBroker = broker(data.mqtt, mqtt)
       check(!(next.httpEnabled || nextBroker.enabled) || data.confirmPlain === true, '请确认明文传输风险')
       return apply(next, nextBroker)

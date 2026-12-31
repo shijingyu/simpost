@@ -72,6 +72,7 @@
         <div class="brand mobile-brand"><img src="/mark.svg" alt="" width="40" height="40">简信<span>Simpost</span></div>
         <h1>登录简信</h1>
         <p class="muted">使用管理员账号进入控制台</p>
+        <template id="signin-template">
         <form id="signin" action="/api/signin" method="post" autocomplete="on">
           <input type="hidden" name="demo" value="0">
           <label class="label" for="username">账号</label>
@@ -93,6 +94,7 @@
           <p id="login-error" class="error" role="alert"></p>
           <button type="submit" class="btn primary">登 录<span data-icon="arrow"></span></button>
         </form>
+        </template>
         <p class="privacy"><span data-icon="shield"></span> 仅连接当前简信服务器</p>
       </section>
     </div>

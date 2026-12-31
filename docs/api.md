@@ -1,10 +1,10 @@
 # Web API 与集成约定
 
-除[设备接收接口](ingest.md)外，下列 `/api/` 路径都仅在 HTTPS 管理端口可用。只接收服务器 IP 对应的 Host，不启用跨站访问。使用 UTF-8 JSON；修改请求（包括 DELETE）都带 `Content-Type: application/json`，无参数时传 `{}`。成功状态码 `200`；错误响应为 `{"error":"说明"}`，常见 `400` 格式、`401` 凭据、`403` 来源、`404` 不存在、`409` 冲突、`413` 超限、`429` 频率过高。
+除[设备接收接口](ingest.md)外，下列 `/api/` 路径都仅在管理端口可用，默认使用 HTTPS。显式配置 `httpOnly: true` 会明文传输密码、会话和短信，仅限可信隔离内网。两种模式的登录会话不通用。只接收服务器 IP 对应的 Host，不启用跨站访问。使用 UTF-8 JSON；修改请求（包括 DELETE）都带 `Content-Type: application/json`，无参数时传 `{}`。成功状态码 `200`；错误响应为 `{"error":"说明"}`，常见 `400` 格式、`401` 凭据、`403` 来源、`404` 不存在、`409` 冲突、`413` 超限、`429` 频率过高。
 
 | 方法与路径 | 请求或结果 |
 | --- | --- |
-| `POST /api/login` | `{"username":"admin","password":"管理员密码","rememberDays":0}` → `{"ok":true}`，返回 HttpOnly、Secure、SameSite=Strict 会话 Cookie；兼容仅传 `password`。`rememberDays` 可为 `0`（默认 12 小时，重启失效）、`7` 或 `30`（天，可跨重启）。同一 IP 每分钟 10 次登录尝试。 |
+| `POST /api/login` | `{"username":"admin","password":"管理员密码","rememberDays":0}` → `{"ok":true}`，会话 Cookie 设置 HttpOnly、SameSite=Strict，HTTPS 另设 Secure；兼容仅传 `password`。`rememberDays` 可为 `0`（默认 12 小时，重启失效）、`7` 或 `30`（天，可跨重启）。同一 IP 每分钟 10 次登录尝试。 |
 | `POST /api/signin` | 仅同源网页登录，例外使用 `application/x-www-form-urlencoded`。传 `username=admin`、`password`、`rememberDays`，可选 `demo=1`。303 跳转本站首页或演示页，失败带 `signin=invalid` 或 `signin=busy`。 |
 | `POST /api/logout` | 撤销当前会话，清除对应 Cookie。 |
 | `POST /api/password` | 仅正式后台，`{currentPassword,newPassword}`，验证当前密码后设置 12–256 字符的新密码，撤销所有会话。错误旧密码返回 403，配置已被外部修改则返回 409，均不写入。 |
@@ -20,7 +20,7 @@
 | `POST /api/devices` | `{"id":"lte1","name":"网关一","sims":[{"sim":"sim1","phone":"13800000001"},{"sim":"sim2","phone":"13800000002"}]}` → `{id,token}`。设备 ID 创建后不可变，可省略 `sims`。 |
 | `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`、`sims`；映射和 SIM 列表分别整体替换，未提供的字段不变。禁用后保留历史。 |
 | `PUT /api/devices/:id/sims` | `{sims,simRevision}`：只替换这台设备的 SIM 列表，`[]` 清空登记。建议提交 `summary.devices` 中对应的 `simRevision`，版本不符返回 409。 |
-| `POST /api/devices/:id/webhook-key` | 正式 HTTPS 管理端用 `{}` 查询单台设备的 `{token}`，没有可解密的副本时为 `null`。用 `{token:原密钥}` 校验并加密补录，错误不会更改原密钥。不用于演示、MCP 或设备上报。 |
+| `POST /api/devices/:id/webhook-key` | 正式管理端用 `{}` 查询单台设备的 `{token}`，没有可解密的副本时为 `null`。用 `{token:原密钥}` 校验并加密补录，错误不会更改原密钥。不用于演示、MCP 或设备上报。 |
 | `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效，并同步替换加密副本。 |
 | `PUT /api/settings` | 替换[完整通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
 | `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
@@ -37,7 +37,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/receive` | 返回 `revision`、`adminPort`、接收设置、MQTT `status` 与最近 100 条 `logs`。不返回保存的 MQTT 密码。 |
+| `GET /api/receive` | 返回 `revision`、`adminPort`、`httpOnly`、接收设置、MQTT `status` 与最近 100 条 `logs`。不返回保存的 MQTT 密码。`httpOnly` 为真时，`httpsEnabled` 固定为假，`httpsPort` 保持为 `adminPort`，`httpPort` 可等于 `adminPort` 或指定独立端口。 |
 | `PUT /api/receive` | 携带当前 `revision`、`httpsEnabled`、`httpsPort`、`httpEnabled`、`httpPort`、`allowGet`、`allowPost`、`mqtt`，返回更新后的配置视图。开启明文 HTTP 或 MQTT 时要求 `confirmPlain: true`。旧版本或端口被占用返回 409。 |
 | `POST /api/receive/test` | `{mqtt}`：临时连接 MQTT 5，验证订阅后断开；每 IP 每分钟最多 10 次。 |
 | `POST /api/receive/preview` | `{deviceId,format,payload,mapping}`：`format` 取 `json/form/text/get/mqtt`，`payload` 为字符串，映射可省略。返回 `{message,category,fields}`，不验证设备密钥、不访问输入网址、不入库。 |
