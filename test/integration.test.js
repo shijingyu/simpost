@@ -42,6 +42,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   const config = JSON.parse(readFileSync(join(c, 'config.json')))
   assert.equal(JSON.stringify(config).includes(password), false)
   config.port = 0
+  config.mcpPort = 0
   const reserve = http.createServer()
   reserve.listen(0, '127.0.0.1'); await once(reserve, 'listening')
   config.httpIngestPort = reserve.address().port

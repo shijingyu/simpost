@@ -35,7 +35,7 @@ test('显式纯 HTTP：无证书启动，原生登录、设备鉴权、收件开
     writeFileSync(file, JSON.stringify({...initial, httpOnly}))
     assert.throws(check)
   }
-  writeFileSync(file, JSON.stringify({...initial, port: 0}))
+  writeFileSync(file, JSON.stringify({...initial, port: 0, mcpPort: 0}))
   async function restart() {
     await app?.close()
     app = await start(read(), dir, file)

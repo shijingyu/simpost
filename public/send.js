@@ -101,7 +101,7 @@ export function mountSend(ui) {
       muted('在已授权的 AI 会话中说出发件号码、收件号码和正文。请将示例号码替换为已绑定的手机号。'),
       code('自然语言', `用 ${example.from} 给 ${example.to} 发 ${example.text}`), code('工具参数', pretty(example)),
       div('sd-limits', el('h3', {}, '连接与限额'),
-        muted('仅在可信 MCP 客户端的启动参数中追加以下两项，替换为实际路径，再重新加载客户端。'),
+        muted('HTTP MCP 完整连接已包含发送工具。仅本机 stdio 客户端需要追加以下参数，替换为实际路径并重新加载。'),
         el('code', {}, '--send-socket /绝对路径/sender.sock'),
         muted('相同短信 60 秒内去重。每个发件号码每分钟最多 5 次、24 小时最多 30 次，全部号码合计 24 小时最多 60 次。'))));
     const history = div('sd-history');

@@ -11,6 +11,8 @@ device-keys.secret
 *.crt
 *.token
 config.json
+mcp-http*.json
+mcp-http*.json.*.tmp
 sessions.json
 sessions.json.*.tmp
 .DS_Store

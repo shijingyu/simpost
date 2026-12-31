@@ -21,6 +21,7 @@ if [[ ! -e $HOME/.config/simpost/config.json ]]; then
   "$node" src/admin.js init "$@"
 else
   echo '保留已有配置，忽略命令行 IP 和子网参数。'
+  "$node" src/admin.js enable-mcp
 fi
 mkdir -p "$(dirname "$unit")"
 set -C
@@ -31,5 +32,9 @@ printf '%s\n' '[Unit]' 'Description=Simpost private SMS hub' 'After=network-onli
   '' '[Install]' 'WantedBy=default.target' > "$unit"
 systemctl --user daemon-reload
 systemctl --user enable --now simpost.service
+"$node" deploy/check-mcp.js --wait
+if [[ -n ${SIMPOST_MCP_CLIENT_CONFIG:-} ]]; then
+  "$node" deploy/connect-mcp.js "$SIMPOST_MCP_CLIENT_CONFIG"
+fi
 systemctl --user --no-pager status simpost.service
 echo '请确认 loginctl show-user "$USER" -p Linger 显示 yes，确保注销后和开机时仍自动运行。'

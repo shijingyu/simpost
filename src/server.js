@@ -16,6 +16,7 @@ import { createReceiver, configWriter } from './receive.js'
 import { csv, xlsx } from './export.js'
 import { createDemo } from './demo.js'
 import { litePage } from './lite.js'
+import { endpoint, mcpHandler } from './mcp-http.js'
 
 const assets = new Map([['/index.html', 'text/html'], ['/style.css', 'text/css'], ['/app.js', 'text/javascript'], ['/mark.svg', 'image/svg+xml']])
 assets.set('/fields.js', 'text/javascript')
@@ -361,6 +362,13 @@ export async function start(config, dir = dataDir, file = null) {
     receiver = createReceiver({ store, config, adminPort, bind, changed: broadcast,
       persist: persist || (() => {}) })
     await receiver.start()
+    let mcpUrl = null
+    if (config.mcpPort) {
+      mcpUrl = endpoint(config)
+      const server = httpOnly ? http.createServer() : https.createServer(tls)
+      await listen(server, { host: config.host, port: config.mcpPort })
+      server.on('request', handle(mcpHandler({ url: mcpUrl, dir, socket, sendSocket, allowed, rate, body })))
+    }
     let previous = ''
     interval = setInterval(() => {
       for (const [key, entry] of limits) if (entry.until <= Date.now()) limits.delete(key)
@@ -375,7 +383,7 @@ export async function start(config, dir = dataDir, file = null) {
         previous = current
       } catch (e) { console.error('提醒处理失败', e.code || e.name) }
     }, 30000)
-    return { address, socket, sendSocket, close, get ingest() {
+    return { address, socket, sendSocket, mcpUrl, close, get ingest() {
       const r = receiver.transport()
       return r.httpEnabled ? { address: config.host, family: 'IPv4', port: r.httpPort } : null
     } }
@@ -388,6 +396,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const config = readConfig()
     const app = await start(config, dataDir, configPath)
     console.log(`Simpost ${config.httpOnly ? 'http' : 'https'}://${app.address.address}:${app.address.port}/`)
+    if (app.mcpUrl) console.log(`Simpost MCP ${app.mcpUrl}`)
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void app.close() })
   } catch (e) { console.error('Simpost 启动失败', e.code || e.message); process.exitCode = 1 }
 }

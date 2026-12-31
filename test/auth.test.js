@@ -23,7 +23,7 @@ async function fixture(t) {
   })
   const password = init.trim().split('：').at(-1)
   const read = () => JSON.parse(readFileSync(file, 'utf8'))
-  writeFileSync(file, JSON.stringify({ ...read(), port: 0 }))
+  writeFileSync(file, JSON.stringify({ ...read(), port: 0, mcpPort: 0 }))
   const ca = readFileSync(read().tls.cert)
   async function restart() {
     await app?.close()

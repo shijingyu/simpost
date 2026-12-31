@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { get, request } from 'node:http';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -136,6 +137,11 @@ async function main() {
   const { values } = parseArgs({ options: { socket: { type: 'string' }, 'send-socket': { type: 'string' } } });
   const socketPath = values.socket ?? process.env.SIMPOST_SOCKET ?? join(homedir(), '.local/state/simpost/reader.sock');
   const sender = values['send-socket'] ?? process.env.SIMPOST_SEND_SOCKET;
+  await createMcpServer(socketPath, sender).connect(new StdioServerTransport());
+}
+
+// Only the stdio entry point reads the optional send socket from the environment.
+export function createMcpServer(socketPath, sender) {
   // An empty socketPath would make node:http fall back to TCP.
   if (!isAbsolute(socketPath) || socketPath.includes('\0')) throw new Error('Invalid socket path');
   if (sender !== undefined && (!isAbsolute(sender) || sender.includes('\0') ||
@@ -165,10 +171,10 @@ async function main() {
     inputSchema: sendInput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   }, (input, { signal }) => send(sender, input, signal));
-  await server.connect(new StdioServerTransport());
+  return server;
 }
 
-main().catch(() => {
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch(() => {
   console.error('Simpost MCP 启动失败，请检查 --socket / --send-socket 或对应环境变量，使用不同的绝对路径。');
   process.exitCode = 1;
 });

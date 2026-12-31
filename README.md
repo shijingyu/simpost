@@ -17,8 +17,10 @@
 ## 发给 AI 一句话安装
 
 ```text
-请按 https://github.com/shijingyu/simpost 的部署文档，在我的 Linux 主机上安装并启动简信 Web 端和 MCP 服务，仅允许可信内网访问，接入我的 AI 客户端，用模拟数据验证后告诉我后台地址、管理员密码的安全获取方式和设备接入步骤，未经我确认不要启用短信发送或微信通知。
+请按 https://github.com/shijingyu/simpost 的部署文档，在我的 Linux 主机上安装简信 Web 和独立的 Streamable HTTP MCP，仅限可信内网。使用安装时生成的完整配置自动接入我的 AI 客户端，保留其他连接，验证 9 个工具（含 sms_send）。告诉我服务地址、密码的安全获取方式和设备接入步骤。不要回显凭据、读取真实短信、开启发送总开关、试发短信或开启微信通知。
 ```
+
+安装脚本会自动选端口、生成独立令牌、启动服务并检查工具列表。**不需要在后台配置 MCP，也不需要用 SSH 查询或发短信。** AI 需要有目标客户端的配置权限，跨机器和不同客户端的接入方式见[自动接入说明](docs/mcp.md#独立-http-mcp)。
 
 <!-- GitHub 的相对图片地址会跳转至 raw 域名。预览通过版本化 CDN 加载，点击图片打开仓库原图。 -->
 [![桌面收件箱，图中均为模拟短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/inbox.png)](docs/inbox.png)
@@ -56,7 +58,7 @@
 
 1. 准备一台能通过 HTTP(S) POST JSON 下发短信的网关或手机。**仅有接收 Webhook 或手机号不能发短信**。
 2. 在 **短信发送 → 添加线路** 绑定本机号码、卡槽和网关接口。可选用设备中已登记的大陆手机号，但发送卡槽要按网关要求单独填写。换卡后请同步检查发送线路；修改登记号码不会自动更改线路。按设备要求调整模板和鉴权，先做不联网的模拟预览。
-3. 只给可信 MCP 客户端追加 `--send-socket` 和 `sender.sock` 的绝对路径；重新加载后应有第九个工具 `sms_send`。最后在网页开启 **MCP 直接发送**。默认只读，无需安装 MQTT。
+3. HTTP MCP 完整配置已有 `sms_send`，本机 stdio 方式才需要追加 `--send-socket` 和 `sender.sock` 的绝对路径。确认客户端可信、网关和卡槽正确后在网页开启 **MCP 直接发送**。开关默认关闭，无需安装 MQTT。
 
 [发送设置](docs/send.png) · [手机界面](docs/mobile-send.png) · [网关模板和预览](docs/send-preview.png) · [配置方法、直发风险与限额](docs/send.md)
 
@@ -68,18 +70,18 @@
                                                  ▼
 浏览器 ◀── HTTPS / SSE ── Linux Hub (src/server.js) ── SQLite
                                  │           └─ 可选：本机 wx → 指定微信私聊
-                          本机只读 Unix socket
+                      本机查询 / 发送 Unix socket
                                  │
-                            mcp/server.js
-                                 │ stdio
-             MCP 客户端 / DSH ◀──┘  ← 可选：现有 Agent WeChat 私聊转发
+                          共享 MCP 工具集
+                           ├─ 独立 HTTP(S) /mcp → 内网 AI 客户端
+                           └─ stdio → 同机客户端（兼容旧配置）
 ```
 
 - **Web**：手机和桌面共用。按设备、SIM、日期、发件人、正文和类别筛选；未读、收藏、批量已读、删除、实时刷新；CSV、Excel 与在线 SQLite 备份。前端无 CDN、无跟踪脚本，无需构建。
 - **多卡**：设备独立密钥，支持轮换、禁用与嵌套 JSON 映射。一个设备可带多卡，按 `(deviceId, sim)` 区分。按外部 ID 去重，无 ID 时在 120 秒内合并同卡、同发件人、同正文的重试；这也可能合并确实重复的通知。换实体卡请改 `sim` 标识，避免沿用旧余额。
 - **提取与复制**：收件箱与详情页直接点击验证码、取件码、话费、流量、订单号或运单号即可复制。在“收件箱 → 提取规则”添加自定义正则表达式，支持本地测试、停用与删除。[配置示例](docs/api.md#自定义提取规则)
 - **概览**：余额、剩余流量分别选取该卡最近一次识别到的值并显示各自的时间。欠费为负，1 GB = 1024 MB。规则分类还包括验证码、银行、广告、疑似诈骗等。识别可能有误，不能验证发件人身份。
-- **AI**：默认 8 个只读工具，另有可选的 `sms_send`。查余额只读历史通知，不会主动发短信；明确要求发查询指令时须指定发件号码、收件号码和正文，再另查运营商回信。
+- **AI**：HTTP MCP 完整连接提供 8 个查询工具和 `sms_send`，只读连接仅有前 8 个工具。查余额只读历史通知，不会主动发短信；明确要求发查询指令时须指定发件号码、收件号码和正文，再另查运营商回信。
 - **微信**：本机 Agent WeChat 可向指定私聊发送固定模板的快递、话费、欠费、低流量、风险、关键词和每日汇总提醒，可设静默时段。默认关闭。反向提问需要已有私聊转发端与 MCP 客户端，详见下文。
 
 ## 5 分钟部署
@@ -97,7 +99,7 @@ loginctl show-user "$USER" -p Linger
 # sudo loginctl enable-linger "$USER"
 ```
 
-脚本在当前目录安装锁定生产依赖，写入用户服务并启动；**不要移动项目目录**。首次输出随机管理员密码，请立即存进密码管理器。省略 IP 只绑定 `127.0.0.1`。已有配置不会被覆盖。默认启用 HTTPS。若已持有对应 IP 的证书，可在首次安装前设置 `SIMPOST_CERT` 和 `SIMPOST_KEY` 两个绝对路径，否则生成有效期 365 天的自签证书。请核对指纹再信任，勿关闭校验。
+脚本在当前目录安装锁定生产依赖，写入用户服务并启动；**不要移动项目目录**。首次输出随机管理员密码，请立即存进密码管理器。省略 IP 只绑定 `127.0.0.1`。已有配置仅补上缺失的 `mcpPort`，保留其他设置和显式关闭状态。默认启用 HTTPS。若已持有对应 IP 的证书，可在首次安装前设置 `SIMPOST_CERT` 和 `SIMPOST_KEY` 两个绝对路径，否则生成有效期 365 天的自签证书。请核对指纹再信任，勿关闭校验。
 
 ```bash
 openssl x509 -in ~/.config/simpost/server.crt -noout -fingerprint -sha256 -dates
@@ -114,7 +116,7 @@ systemctl --user status simpost
    ```
 
 3. 换成网关真实的变量占位符。支持 `device_id`、`sim_name`、`received_at` 等别名；非标准格式在“高级设置”填字段路径。不要把示例 `externalId` 固定用于每条消息。参阅 [接入手册：GET / POST / MQTT / 自定义 Webhook](docs/ingest.md)。
-4. 将 [标准 MCP 示例](examples/mcp.json) 合并到同机客户端配置，替换绝对路径。先调用 `sms_devices`，再试 `sms_balance`。见 [工具参数、隐私和排错](docs/mcp.md)。
+4. 安装输出中会列出独立 MCP 地址（默认 `https://192.168.1.20:8090/mcp`，纯 HTTP 模式为 `http://`）和私有配置路径。让安装 AI 按[自动接入说明](docs/mcp.md#独立-http-mcp)合并配置，只用工具列表验收，无需获取真实数据。HTTP 明文会暴露令牌、查询结果和发送内容，仅限可信隔离内网。
 
 ### 登录与修改密码
 
@@ -128,9 +130,9 @@ systemctl --user status simpost
 
 ### DSH 与 Agent WeChat
 
-DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath` 确认 Node 的绝对路径；替换 [DSH 配置片段](examples/dsh.patch.yml) 中的三个路径。备份并**追加**到目标 profile 的 `cordis.patch.yml` 列表（例如 `~/.dsh/profiles/web/cordis.patch.yml`），不要覆盖其他设置或重复追加。在没有任务运行时重启该 profile，查找 `mcp__simpost__sms_devices` 等工具。其他客户端不需要 DSH。
+DSH 用户可使用内置的 MCP 客户端，参见 [Streamable HTTP 配置示例](examples/dsh-http.patch.yml)。保留同机 [stdio 配置示例](examples/dsh.patch.yml)。同一客户端只接入一种，不要重复注册 `simpost`。其他 MCP 客户端不需要 DSH。
 
-接入后，可以在对话里问「当前会话有哪些简信 MCP 工具？只列工具，不读取短信。」默认有 **8 个只读工具**。下图还启用了可选的[短信直发](docs/send.md)，因此列出了第 9 个工具 `sms_send`。
+接入后，可以在对话里问「当前会话有哪些简信 MCP 工具？只列工具，不读取短信。」下图是完整连接，包含第 9 个工具 `sms_send`。实际发送仍需[网关和直发授权](docs/send.md)。
 
 [![在 DSH 对话中确认简信 MCP 已接入，查看 8 个查询工具和可选的短信发送工具](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mcp-tools.webp)](docs/mcp-tools.webp)
 
@@ -147,6 +149,8 @@ DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath
 | `~/.local/state/simpost/device-keys.secret` | 用于解密设备密钥，权限 600，不随网页备份下载。请单独安全备份；恢复时与数据库配套还原。缺失不影响原密钥收件，但需补录原密钥才能再次查看。 |
 | `~/.local/state/simpost/sessions.json` | 长期会话摘要、凭据版本与到期时间，权限 600，不在短信备份内。不要复制或恢复此文件。 |
 | `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
+| `~/.local/state/simpost/mcp-http.json` | HTTP MCP 完整连接（含发送），自动生成，权限 600。内含私有令牌，切勿公开。 |
+| `~/.local/state/simpost/mcp-http-readonly.json` | 只读连接，使用另一枚独立令牌，权限 600。 |
 | `~/.local/state/simpost/sender.sock` | 本地直发专用接口，权限 600，发送总开关默认关闭。 |
 | `~/.local/state/simpost/sender.sqlite` | 首次下发时创建的独立防重发记录。升级请保留，不随收件箱导出。 |
 | `~/.config/systemd/user/simpost.service` | 用户服务，开机地址尚未就绪时每 15 秒重试。 |
@@ -160,7 +164,7 @@ systemctl --user restart simpost
 
 **备份与恢复**：Web 的“系统与备份”下载一致的 SQLite 快照，另行加密保管私有配置、证书、令牌；不要上传到仓库。恢复时先关闭微信通道，停止服务，**整体移走并保留旧数据目录**（含 `-wal`、`-shm`），新建权限 700 的同名目录，把可信快照放为 `inbox.sqlite`，权限设为 600。先禁用配置中的 `wechat` 账号，启动并核实记录和通知设置；旧快照可能恢复已轮换的设备密钥和待发送任务，需重新轮换并检查再启用通知。CSV/Excel 仅供查看，不是恢复格式，单次最多 1 万条或 8 MiB 正文。默认不自动清理历史，定期检查剩余空间。
 
-**升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`，启动服务并重新加载 MCP 客户端。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
+**升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`。从旧版升级并需要独立 MCP 时，执行 `node src/admin.js enable-mcp`，启动简信后执行 `node deploy/check-mcp.js --wait`，再接入客户端。只替换旧版源码不会自动新增网络端口。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
 
 ## 安全边界
 

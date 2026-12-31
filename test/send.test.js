@@ -43,7 +43,7 @@ async function fixture(t) {
   const init = execFileSync(process.execPath, [entry('src/admin.js'), 'init'], { encoding: 'utf8',
     env: { ...process.env, SIMPOST_CONFIG_DIR: conf, SIMPOST_DATA_DIR: dir, SIMPOST_CERT: '', SIMPOST_KEY: '' } })
   const read = () => JSON.parse(readFileSync(file, 'utf8'))
-  writeFileSync(file, JSON.stringify({ ...read(), port: 0 }))
+  writeFileSync(file, JSON.stringify({ ...read(), port: 0, mcpPort: 0 }))
   const ca = readFileSync(read().tls.cert)
   async function api(path, method = 'GET', data, socketPath) {
     const req = (socketPath ? http : https).request({ ...(socketPath ? { socketPath } : { host: '127.0.0.1', port: app.address.port, ca }),
