@@ -218,6 +218,8 @@ input[readonly] { color: var(--muted); background: var(--paper); }
 .sender { color: var(--ink); font-weight: 550; }
 .tag { border-radius: 6px; padding: 2px 7px; font-weight: 500; font-size: 12px; }
 .origin, .message time { font-size: 13px; }
+.origin { display: grid; min-width: 0; }
+.origin small { font-variant-numeric: tabular-nums; }
 .pagination { border-top: 1px solid var(--line); padding: 14px 22px; color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
 .pagination .icon-btn { border: 1px solid var(--line); }
 .empty, .loading { display: grid; justify-items: center; gap: 8px; padding: 52px 24px 62px; text-align: center; }
@@ -419,8 +421,8 @@ details p { margin: 6px 0 14px; font-size: 13px; }
   .message-main .sender .tile { display: none; }
   .message time { grid-area: time; }
   .snippet { grid-area: snippet; font-size: 14px; gap: 7px; }
-  .origin { grid-area: origin; font-size: 12px; }
-  .origin small { display: inline; margin-left: 8px; }
+  .origin { grid-area: origin; display: flex; gap: 8px; font-size: 12px; }
+  .origin small { flex: none; }
   .message .icon-btn { align-self: start; margin-top: 7px; }
   .pagination { font-size: 12px; padding: 12px; gap: 4px; }
   .pagination .actions { gap: 5px; }

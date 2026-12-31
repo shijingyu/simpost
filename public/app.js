@@ -401,10 +401,12 @@ const senderInfo = m => span('sender', span(`tile ${kind(m)}`, icon(kind(m))), s
 const origin = m => `${deviceName(m.deviceId)} / ${simLabel(m)}`;
 function messageRow(m) {
   const phone = localPhone(m);
+  const device = `${deviceName(m.deviceId)} / ${m.sim}`;
   const open = el('button', {type: 'button', class: 'message-main', onclick: () => detail(m)},
     senderInfo(m), span('snippet', categoryTag(m), span('truncate', m.content)),
-    el('span', {class: 'origin truncate', title: origin(m)}, `${deviceName(m.deviceId)} / ${m.sim}`,
-      phone ? el('small', {}, `尾号 ${phone.slice(-4)}`) : null), el('time', {title: time(m.receivedAt, true)}, time(m.receivedAt)));
+    el('span', {class: 'origin', title: phone ? `${device} · ${phone}` : device},
+      span('truncate', device), phone ? el('small', {}, phone) : null),
+    el('time', {title: time(m.receivedAt, true)}, time(m.receivedAt)));
   const star = iconBtn('star', m.starred ? '取消收藏' : '收藏', () => run(star,
     () => patchMessage(m, {starred: !m.starred})), !!m.starred);
   return div(`message${m.isRead ? '' : ' unread'}`, open, star, quickFields(m));
