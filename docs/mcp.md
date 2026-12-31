@@ -20,7 +20,7 @@ Simpost MCP 默认只能查询**已经收到的短信**。例如，问「卡 2 �
 
 下图是对话中列出的简信 MCP 工具。只读接入时，列表中没有最后一项「发送短信」，其余 8 项仍可使用。
 
-![简信 MCP 接入示例：8 个只读查询工具和可选的短信发送工具](mcp-tools.webp)
+[![简信 MCP 接入示例：8 个只读查询工具和可选的短信发送工具](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mcp-tools.webp)](mcp-tools.webp)
 
 | 工具 | 用途 | 可用参数 |
 | --- | --- | --- |

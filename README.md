@@ -20,16 +20,17 @@
 请按 https://github.com/shijingyu/simpost 的部署文档，在我的 Linux 主机上安装并启动简信 Web 端和 MCP 服务，仅允许可信内网访问，接入我的 AI 客户端，用模拟数据验证后告诉我后台地址、管理员密码的安全获取方式和设备接入步骤，未经我确认不要启用短信发送或微信通知。
 ```
 
-![桌面收件箱，图中均为模拟短信](docs/inbox.png)
+<!-- GitHub 的相对图片地址会跳转至 raw 域名。预览通过版本化 CDN 加载，点击图片打开仓库原图。 -->
+[![桌面收件箱，图中均为模拟短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/inbox.png)](docs/inbox.png)
 
 [演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md)
 
 ## 手机端预览
 
 <p align="center">
-  <img src="docs/mobile.png" width="30%" alt="手机收件箱与一键复制">
-  <img src="docs/mobile-detail.png" width="30%" alt="手机短信详情">
-  <img src="docs/mobile-overview.png" width="30%" alt="手机四卡余额与流量">
+  <a href="docs/mobile.png"><img src="https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mobile.png" width="30%" alt="手机收件箱与一键复制"></a>
+  <a href="docs/mobile-detail.png"><img src="https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mobile-detail.png" width="30%" alt="手机短信详情"></a>
+  <a href="docs/mobile-overview.png"><img src="https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mobile-overview.png" width="30%" alt="手机四卡余额与流量"></a>
 </p>
 
 [桌面端话费、流量与快递](docs/overview.png) · [正则提取预览](docs/rules.png)
@@ -43,7 +44,7 @@
 
 [一台设备管理多张 SIM 卡](docs/devices-sims.png) · [手机端填写卡槽和手机号](docs/mobile-sims.png) · [设备接入说明](docs/webhook-demo.png) · [Webhook 接入示例（演示密钥）](docs/webhook-receive.png)
 
-![接收设置与按设备生成的 Webhook 示例](docs/receive.png)
+[![接收设置与按设备生成的 Webhook 示例](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/receive.png)](docs/receive.png)
 
 [字段映射与模拟解析](docs/preview.png) · [MQTT 设置](docs/mqtt.png) · [接收日志](docs/logs.png) · [手机接收设置](docs/mobile-receive.png)
 
@@ -131,7 +132,7 @@ DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath
 
 接入后，可以在对话里问「当前会话有哪些简信 MCP 工具？只列工具，不读取短信。」默认有 **8 个只读工具**。下图还启用了可选的[短信直发](docs/send.md)，因此列出了第 9 个工具 `sms_send`。
 
-![在 DSH 对话中确认简信 MCP 已接入，查看 8 个查询工具和可选的短信发送工具](docs/mcp-tools.webp)
+[![在 DSH 对话中确认简信 MCP 已接入，查看 8 个查询工具和可选的短信发送工具](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/mcp-tools.webp)](docs/mcp-tools.webp)
 
 **验证码和取件码**：在已授权的私聊中查询时，MCP 提示助手按服务端返回值完整显示两类码，保留前导零、大小写和分隔符。默认脱敏模式不会因此改为原文模式，详见 [MCP 显示与隐私设置](docs/mcp.md)。
 
