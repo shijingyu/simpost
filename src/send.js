@@ -156,7 +156,7 @@ export function createSender({ filename, initial, persist, demo = false }) {
       return { ...attempt, status }
     } finally { pending.delete(task) }
   }
-  return { api, send, async close() {
+  return { api, send, enabled: () => config.enabled, async close() {
     stopped = true
     await Promise.allSettled([...pending])
     journal?.close()

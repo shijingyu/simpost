@@ -1,6 +1,7 @@
 import { builtins } from './fields.js';
 import { mountReceive, webhookGuide } from './receive.js';
 import { mountSend } from './send.js';
+import { mountMcp } from './mcp.js';
 
 // Everything displayed from the server is a text node or a form value, never HTML.
 const $ = id => document.getElementById(id);
@@ -84,7 +85,7 @@ const panelHead = (title, ...actions) => div('panel-head', el('h2', {}, title), 
 const categories = new Map(Object.entries({telecom: '运营商', parcel: '快递', otp: '验证码', bank: '银行', ad: '广告', risk: '风险', other: '其他'}));
 const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '微信通知'], ['server', '系统与备份'] ];
 const pageSize = 30;
-let summary, source, toastTimer, searchTimer, fallbackTimer;
+let summary, source, toastTimer, searchTimer, fallbackTimer, unmountMcp;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
 const count = n => n.toLocaleString('zh-CN');
 const deviceName = id => summary.devices.find(d => d.id === id)?.name || id;
@@ -191,6 +192,7 @@ function confirmAction(title, text, label, action, danger = false) {
 }
 function showLogin(reason = '') {
   session++; request++;
+  unmountMcp?.(); unmountMcp = null;
   source?.close();
   clearTimeout(searchTimer);
   clearInterval(fallbackTimer);
@@ -265,6 +267,7 @@ function drawNav() {
 }
 function navigate(next) {
   clearTimeout(searchTimer);
+  unmountMcp?.(); unmountMcp = null;
   request++;
   page = next;
   const title = pages.find(item => item[0] === page)[1];
@@ -856,10 +859,12 @@ function systemPage() {
       await api('reset', 'POST', {}); toast('演示数据已重置'); navigate('inbox');
     }), 'btn primary') : el('a', {href: '/?demo=1', class: 'btn'}, '打开演示收件箱')));
   if (demoMode) {
-    $('view').replaceChildren(previewPanel, panel(row('开源项目', project)));
+    $('view').replaceChildren(previewPanel,
+      panel(panelHead('MCP 客户端接入'), div('inset', muted('演示模式不能配对或查看真实客户端。请在正式后台的「系统与备份」中操作。'))),
+      panel(row('开源项目', project)));
     return;
   }
-  $('view').replaceChildren(div('system-grid',
+  const grid = div('system-grid',
     panel(panelHead('系统信息'), row('开源项目', project), row('服务器时区', summary.timezone), row('短信总数', count(summary.total)),
       row('设备 / SIM 卡', `${summary.devices.length} / ${summary.cards.length}`), row('MQTT', pill(status, mqtt.connected)),
       row('MCP 只读查询', pill(summary.mcpOriginal ? '短信原文' : '脱敏模式', false)),
@@ -868,7 +873,14 @@ function systemPage() {
     div('stack', previewPanel, panel(panelHead('本地备份'), div('inset', muted('下载 SQLite 数据库快照，保存当前短信、设备和通知设置。'),
       btn('下载数据库备份', 'db', backup, 'btn primary'))),
     panel(panelHead('账号与安全'), div('inset', div('identity', span('avatar', icon('user')), '管理员 · admin'),
-      div('account-actions', btn('修改密码', 'lock', changePassword), btn('退出登录', 'logout', signOut)))))));
+      div('account-actions', btn('修改密码', 'lock', changePassword), btn('退出登录', 'logout', signOut))))));
+  // SMS events refresh the system counters, not an active pairing or its form.
+  const previous = $('view').querySelector('.system-grid');
+  if (previous) { previous.replaceWith(grid); return; }
+  const mcp = panel();
+  $('view').replaceChildren(mcp, grid);
+  unmountMcp = mountMcp(mcp, {el, div, span, icon, btn, field, input, submit, panelHead, muted,
+    api, run, toast, copyButton, modal, closeDialog, cancel, time, pill, summary});
 }
 
 start().catch(error => {

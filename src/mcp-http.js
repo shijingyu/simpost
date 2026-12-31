@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
@@ -26,10 +26,10 @@ export function readClient(dir, readOnly = false) {
   } finally { closeSync(fd) }
 }
 
-export function prepareClient(dir, url, readOnly = false) {
+export function prepareClient(dir, url, readOnly = false, rotate = false) {
   let existing
   try { existing = readClient(dir, readOnly) } catch (e) { if (e.code !== 'ENOENT') throw e }
-  if (existing?.url === url) return existing.headers.Authorization
+  if (!rotate && existing?.url === url) return existing.headers.Authorization
   // Rotate rather than carry credentials across protocol, address or port changes.
   const Authorization = `Bearer sp_${readOnly ? 'ro' : 'rw'}_${randomBytes(32).toString('base64url')}`
   const data = { mcpServers: { simpost: { type: 'http', url, headers: { Authorization } } } }
@@ -39,20 +39,24 @@ export function prepareClient(dir, url, readOnly = false) {
   return Authorization
 }
 
-export function mcpHandler({ url, dir, socket, sendSocket, allowed, rate, body }) {
+export function mcpHandler({ url, clients, socket, sendSocket, allowed, rate, body }) {
   const target = new URL(url)
-  const full = Buffer.from(prepareClient(dir, url)), reader = Buffer.from(prepareClient(dir, url, true))
   return async (req, res) => {
     const { headers, headersDistinct, socket: connection } = req
     const ip = connection.remoteAddress
     check(allowed(ip) && headersDistinct.host?.length === 1 && headers.host === target.host, '地址不允许', 403)
     check(!headersDistinct.origin || (headersDistinct.origin.length === 1 && headers.origin === target.origin), '拒绝跨源请求', 403)
+    if (req.url === '/pair/claim' || req.url === '/pair/poll') {
+      check(req.method === 'POST', '仅支持 POST', 405)
+      const claim = req.url === '/pair/claim'
+      rate((claim ? 'pair:' : 'poll:') + ip, claim ? 10 : 90)
+      const data = await body(req, 1024)
+      return claim ? clients.claim(data, ip) : clients.poll(data, ip)
+    }
     check(req.url === '/mcp', '未找到接口', 404)
     rate('mcp:' + ip, 180)
-    const supplied = Buffer.from(headers.authorization || '')
-    const canSend = supplied.length === full.length && timingSafeEqual(supplied, full)
-    const canRead = supplied.length === reader.length && timingSafeEqual(supplied, reader)
-    if (headersDistinct.authorization?.length !== 1 || !(canSend || canRead)) {
+    const client = headersDistinct.authorization?.length === 1 && clients.authorize(headers.authorization)
+    if (!client) {
       res.setHeader('WWW-Authenticate', 'Bearer realm="simpost"')
       check(false, '需要有效的 MCP 令牌', 401)
     }
@@ -61,11 +65,12 @@ export function mcpHandler({ url, dir, socket, sendSocket, allowed, rate, body }
       check(false, '仅支持 POST', 405)
     }
     const parsedBody = await body(req, 65536)
+    clients.seen(client, ip) // Recheck authorization after waiting for the body.
     // A notification cannot acknowledge a dispatch. Require a request ID before any tool runs.
     if (parsedBody.method === 'tools/call') check(parsedBody.id != null, '工具调用需要请求 ID', 400)
     // One stateless server per request: no shared client capabilities, request IDs or session tokens.
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
-    const server = createMcpServer(socket, canSend ? sendSocket : undefined)
+    const server = createMcpServer(socket, client.scope === 'full' ? sendSocket : undefined)
     const forwarded = new Headers()
     for (const name of ['accept', 'content-type', 'mcp-protocol-version']) {
       if (headers[name]) forwarded.set(name, headers[name])

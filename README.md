@@ -16,11 +16,31 @@
 
 ## 发给 AI 一句话安装
 
+**先区分：是要安装 Linux 服务端，还是只把另一台电脑接入已有的简信？** 已经能打开简信后台，请直接用第二种。
+
+### 首次部署 Linux 服务端
+
 ```text
-请按 https://github.com/shijingyu/simpost 的部署文档，在我的 Linux 主机上安装简信 Web 和独立的 Streamable HTTP MCP，仅限可信内网。使用安装时生成的完整配置自动接入我的 AI 客户端，保留其他连接，验证 9 个工具（含 sms_send）。告诉我服务地址、密码的安全获取方式和设备接入步骤。不要回显凭据、读取真实短信、开启发送总开关、试发短信或开启微信通知。
+请按 https://github.com/shijingyu/simpost 的部署文档在我的 Linux 主机安装简信 Web 和独立的 Streamable HTTP MCP，仅限可信内网。先检查是否已有服务，不要重复安装或覆盖配置。验证 9 个工具（含 sms_send），告诉我后台地址、密码的安全获取方式和设备接入步骤。如需在另一台电脑上接入 AI，请引导我到「系统与备份 → MCP 客户端接入」生成配对提示词。不要回显凭据、读取真实短信、开启发送总开关、试发短信或开启微信通知。
 ```
 
-安装脚本会自动选端口、生成独立令牌、启动服务并检查工具列表。**不需要在后台配置 MCP，也不需要用 SSH 查询或发短信。** AI 需要有目标客户端的配置权限，跨机器和不同客户端的接入方式见[自动接入说明](docs/mcp.md#独立-http-mcp)。
+安装脚本自动选端口、生成凭据、启动服务并验证工具列表。已有同机客户端可按[兼容接入说明](docs/mcp.md#独立-http-mcp)配置。
+
+### 已部署简信，只接入 WorkBuddy 或其他 AI 客户端
+
+**不需要登录 Linux，也不要把管理员密码或长期 Token 发给 AI。** 使用 v0.9.0 及以上版本，在能访问简信内网地址的电脑上操作：
+
+1. 登录简信正式后台，进入 **系统与备份 → MCP 客户端接入 → 添加客户端**，填写名称，选择「只读查询」或「查询和发送」，在后台验证密码。
+2. 点 **复制 AI 接入提示词**，粘贴到目标客户端的可信私聊。提示词已包含实际地址和 5 分钟有效的 **8 位一次性配对码**。无需手填 IP 或查找 Linux 配置。
+3. 对照客户端显示的 **6 位核对码** 和后台的来源 IP，确认是自己的请求再点 **确认授权**。重新加载客户端，核对只读 8 个工具或完整 9 个工具。发送仍需另行开启网关和直发开关。
+
+如果你已在 AI 客户端里打开本仓库，可先发送：
+
+```text
+我的简信已部署，只接入当前 AI 客户端。请阅读 https://github.com/shijingyu/simpost 的 MCP 配对说明，先检查本机 Node.js 版本和客户端配置权限，引导我从简信后台复制一次性配对提示词。不要重装 Linux 服务端，不要索要 SSH、管理员密码或长期 Token。等待我在后台核对批准后，只验证工具列表，不读取或发送短信。
+```
+
+[WorkBuddy 配对教程与故障排查](docs/mcp.md#一次性配对) · [查看和撤销授权](docs/mcp.md#管理已授权客户端)
 
 <!-- GitHub 的相对图片地址会跳转至 raw 域名。预览通过版本化 CDN 加载，点击图片打开仓库原图。 -->
 [![桌面收件箱，图中均为模拟短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/inbox.png)](docs/inbox.png)
@@ -113,7 +133,7 @@ systemctl --user status simpost
    ```
 
 3. 换成网关真实的变量占位符。支持 `device_id`、`sim_name`、`received_at` 等别名；非标准格式在“高级设置”填字段路径。不要把示例 `externalId` 固定用于每条消息。参阅 [接入手册：GET / POST / MQTT / 自定义 Webhook](docs/ingest.md)。
-4. 安装输出中会列出独立 MCP 地址（默认 `https://192.168.1.20:8090/mcp`，纯 HTTP 模式为 `http://`）和私有配置路径。让安装 AI 按[自动接入说明](docs/mcp.md#独立-http-mcp)合并配置，只用工具列表验收，无需获取真实数据。HTTP 明文会暴露令牌、查询结果和发送内容，仅限可信隔离内网。
+4. 在其他电脑上使用 AI，优先[一次性配对](docs/mcp.md#一次性配对)。独立 MCP 地址通常为 `https://192.168.1.20:8090/mcp`，以后台实际显示为准。HTTP 明文会暴露配对码、令牌、查询结果和发送内容，仅限可信隔离内网。
 
 ### 登录与修改密码
 
@@ -148,6 +168,7 @@ DSH 用户可使用内置的 MCP 客户端，参见 [Streamable HTTP 配置示�
 | `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
 | `~/.local/state/simpost/mcp-http.json` | HTTP MCP 完整连接（含发送），自动生成，权限 600。内含私有令牌，切勿公开。 |
 | `~/.local/state/simpost/mcp-http-readonly.json` | 只读连接，使用另一枚独立令牌，权限 600。 |
+| `~/.local/state/simpost/mcp-http-clients.json` | 配对授权、令牌摘要、最近访问时间及 IP，权限 600。不随网页备份下载。恢复旧文件可能重新启用已撤销的授权。 |
 | `~/.local/state/simpost/sender.sock` | 本地直发专用接口，权限 600，发送总开关默认关闭。 |
 | `~/.local/state/simpost/sender.sqlite` | 首次下发时创建的独立防重发记录。升级请保留，不随收件箱导出。 |
 | `~/.config/systemd/user/simpost.service` | 用户服务，开机地址尚未就绪时每 15 秒重试。 |
@@ -161,7 +182,7 @@ systemctl --user restart simpost
 
 **备份与恢复**：Web 的“系统与备份”下载一致的 SQLite 快照，另行加密保管私有配置、证书、令牌；不要上传到仓库。恢复时先关闭微信通道，停止服务，**整体移走并保留旧数据目录**（含 `-wal`、`-shm`），新建权限 700 的同名目录，把可信快照放为 `inbox.sqlite`，权限设为 600。先禁用配置中的 `wechat` 账号，启动并核实记录和通知设置；旧快照可能恢复已轮换的设备密钥和待发送任务，需重新轮换并检查再启用通知。CSV/Excel 仅供查看，不是恢复格式，单次最多 1 万条或 8 MiB 正文。默认不自动清理历史，定期检查剩余空间。
 
-**升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`。从旧版升级并需要独立 MCP 时，执行 `node src/admin.js enable-mcp`，启动简信后执行 `node deploy/check-mcp.js --wait`，再接入客户端。只替换旧版源码不会自动新增网络端口。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
+**升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`。从旧版升级并需要独立 MCP 时，执行 `node src/admin.js enable-mcp`，启动简信后执行 `node deploy/check-mcp.js --wait`。v0.8.0 已有 HTTP 连接保持有效，显示在「兼容共享凭据」下；要单独撤销某台电脑，先为它重新配对。只替换旧版源码不会自动新增网络端口。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
 
 ## 安全边界
 

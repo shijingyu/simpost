@@ -1,7 +1,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { chmodSync, createReadStream, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +16,8 @@ import { createReceiver, configWriter } from './receive.js'
 import { csv, xlsx } from './export.js'
 import { createDemo } from './demo.js'
 import { litePage } from './lite.js'
-import { endpoint, mcpHandler } from './mcp-http.js'
+import { endpoint, mcpHandler, prepareClient } from './mcp-http.js'
+import { openClients } from './mcp-clients.js'
 
 const assets = new Map([['/index.html', 'text/html'], ['/style.css', 'text/css'], ['/app.js', 'text/javascript'], ['/mark.svg', 'image/svg+xml']])
 assets.set('/fields.js', 'text/javascript')
@@ -25,6 +26,8 @@ assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
 assets.set('/send.js', 'text/javascript')
 assets.set('/send.css', 'text/css')
+assets.set('/mcp.js', 'text/javascript')
+assets.set('/mcp.css', 'text/css')
 assets.set('/lite.css', 'text/css')
 assets.set('/lite-copy.js', 'text/javascript')
 function json(res, value, code = 200) {
@@ -105,7 +108,10 @@ export async function start(config, dir = dataDir, file = null) {
   const persist = file ? configWriter(file, config) : null
   const sessions = openSessions(dir, sessionSalt(auth.salt)), streams = new Map(), limits = new Map(), servers = []
   const { active } = sessions
-  let closing = false, busy = false, backingUp = false, interval, notifyTimer, receiver, adminPort
+  let closing = false, busy = false, backingUp = false, interval, notifyTimer, receiver, adminPort, clients
+  function flushClients(force) {
+    try { clients?.flush(force) } catch { console.error('无法保存 MCP 最近访问记录') }
+  }
   function broadcast(heartbeat = false) {
     for (const [res, id] of streams) {
       if (!active(id) || closing) { streams.delete(res); res.end() }
@@ -230,6 +236,26 @@ export async function start(config, dir = dataDir, file = null) {
       check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?|send(?:\/preview)?|devices\/[\w-]+\/sims)$/.test(path), '演示模式不提供此操作', 404)
       if (!demo) loadDemo()
     }
+    if (path === '/api/mcp' && method === 'GET') {
+      if (!clients) return { enabled: false }
+      return { ...clients.admin('list'), sendEnabled: sender.enabled() }
+    }
+    const mcp = /^\/api\/mcp\/(pair|approve|cancel|revoke|rotate)$/.exec(path)
+    if (mcp && method === 'POST') {
+      check(clients && !closing, '独立 MCP 未启用', 409)
+      const action = mcp[1], data = await body(req, 4096)
+      check(active(sid) && !closing, '请重新登录', 401)
+      if (action === 'pair' || action === 'rotate') {
+        rate('mcp-admin:' + ip, 10)
+        check(!busy, '请稍后再试', 429)
+        busy = true
+        try {
+          check(await authenticate(data.password, auth), '管理员密码不正确', 403)
+          check(active(sid) && !closing, '请重新登录', 401)
+        } finally { busy = false }
+      }
+      return clients.admin(action, data, sid)
+    }
     if (path === '/api/send' || path.startsWith('/api/send/')) {
       const data = method === 'GET' ? null : await body(req, 384 * 1024)
       check(active(sid) && !closing, '请重新登录', 401)
@@ -339,6 +365,7 @@ export async function start(config, dir = dataDir, file = null) {
       server.closeAllConnections()
     })))
     await demo?.close()
+    flushClients(true)
     await store.close()
   }
   try {
@@ -367,12 +394,16 @@ export async function start(config, dir = dataDir, file = null) {
       mcpUrl = endpoint(config)
       const server = httpOnly ? http.createServer() : https.createServer(tls)
       await listen(server, { host: config.host, port: config.mcpPort })
-      server.on('request', handle(mcpHandler({ url: mcpUrl, dir, socket, sendSocket, allowed, rate, body })))
+      const fingerprint = tls ? new X509Certificate(tls.cert).fingerprint256.replaceAll(':', '').toLowerCase() : ''
+      clients = openClients({ dir, url: mcpUrl, fingerprint, active,
+        profile: (readOnly, rotate) => prepareClient(dir, mcpUrl, readOnly, rotate) })
+      server.on('request', handle(mcpHandler({ url: mcpUrl, clients, socket, sendSocket, allowed, rate, body })))
     }
     let previous = ''
     interval = setInterval(() => {
       for (const [key, entry] of limits) if (entry.until <= Date.now()) limits.delete(key)
       sessions.expire()
+      flushClients(false)
       broadcast(true)
     }, 15000)
     notifyTimer = setInterval(async () => {

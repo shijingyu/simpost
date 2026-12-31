@@ -1,0 +1,32 @@
+.mc-panel .panel-head, .mc-line, .mc-meta { flex-wrap: wrap; }
+.mc-panel .panel-head h2 { margin-right: auto; }
+.mc-panel .panel-head .mc-status { color: var(--muted); font-size: 12px; }
+.mc-service, .mc-invite, .mc-list, .mc-clients, .mc-who {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0;
+}
+.mc-service code { color: var(--jade-dark); font-size: 15px; overflow-wrap: anywhere; }
+.mc-meta { display: flex; gap: 4px 16px; font-size: 13px; color: var(--muted); }
+.mc-meta span { border-left: 1px solid var(--line); padding-left: 16px; }
+.mc-panel summary { font-size: 13px; color: var(--jade-dark); cursor: pointer; padding: 6px 0; width: fit-content; }
+.mc-panel p.muted { font-size: 13px; }
+.mc-invite { padding: 16px 20px; background: #eff8f3; border-radius: 14px; border: 1px solid #cbe8dc; }
+.mc-invite .btn { justify-self: start; }
+.mc-clock { color: var(--jade-dark); font-size: 13px; white-space: nowrap; }
+.mc-code { display: flex; align-items: center; gap: 12px; margin-right: 10px; color: var(--jade-dark); font-size: 13px; }
+.mc-code b { font: 650 25px/1.4 ui-monospace, monospace; letter-spacing: .07em; }
+.mc-consent { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+.mc-consent input { flex: none; width: 17px; height: 17px; margin: 2px 0; accent-color: var(--jade); }
+.mc-list, .mc-shared, .mc-client + .mc-client { border-top: 1px solid var(--line); padding-top: 12px; }
+.mc-client { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px 18px; align-items: center; }
+.mc-contact { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.mc-shared .mc-client { margin-top: 12px; }
+@media (max-width: 760px) {
+  .mc-panel .panel-head .btn { padding-inline: 10px; font-size: 13px; }
+  .mc-meta { gap: 4px 10px; }
+  .mc-meta span { padding: 0; border: 0; }
+  .mc-invite { padding: 14px; }
+  .mc-invite .btn { width: 100%; }
+  .mc-client { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  .mc-contact { grid-row: 2; grid-column: 1 / -1; }
+  .mc-client .tile { display: none; }
+}
