@@ -10,7 +10,7 @@
 简信已适配 **Agent WeChat**。配置[微信通知](docs/notifications.md)后，你可以在微信里接收短信提醒；将微信私聊接入已授权的 AI 会话后，还可以直接用微信查询和发送短信。
 
 > [!WARNING]
-> **Web 管理端、短信上报设备和接收接口都应放在可信内网，不要对公网开放。** 暴露到公网可能导致短信、验证码和设备密钥泄露。
+> **Web 管理端、短信上报设备、接收接口和 MCP 都应放在可信内网，不要对公网开放。** 暴露到公网可能导致短信、验证码和密钥泄露。
 >
 > 在异地时，你可以远程连接家里已接入简信的 AI，让它通过 MCP 查询短信，无需将简信开放到公网。
 
@@ -25,7 +25,7 @@
 <!-- GitHub 的相对图片地址会跳转至 raw 域名。预览通过版本化 CDN 加载，点击图片打开仓库原图。 -->
 [![桌面收件箱，图中均为模拟短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/inbox.png)](docs/inbox.png)
 
-[演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md)
+[系统架构图](#系统架构) · [演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md)
 
 ## 手机端预览
 
@@ -62,20 +62,17 @@
 
 [发送设置](docs/send.png) · [手机界面](docs/mobile-send.png) · [网关模板和预览](docs/send-preview.png) · [配置方法、直发风险与限额](docs/send.md)
 
-## 两个入口，一份数据
+## 系统架构
 
-```text
-4G 网关 / 手机 ── HTTPS GET、POST、JSON、表单、文本 ─┐
-                或局域网 MQTT broker ────────────┤
-                                                 ▼
-浏览器 ◀── HTTPS / SSE ── Linux Hub (src/server.js) ── SQLite
-                                 │           └─ 可选：本机 wx → 指定微信私聊
-                      本机查询 / 发送 Unix socket
-                                 │
-                          共享 MCP 工具集
-                           ├─ 独立 HTTP(S) /mcp → 内网 AI 客户端
-                           └─ stdio → 同机客户端（兼容旧配置）
-```
+手机或网关把短信上报给简信，浏览器和 AI 查询同一份本地收件箱。AI 发短信时，简信按发件号码选择已授权的网关和 SIM 卡，不经过收件接口。
+
+[![简信内网架构：浏览器通过 8088 管理，手机通过独立的 8089 上报，AI 通过 8090/mcp 查询或请求发送短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@baa96acf1f53c5d9131cee1bd1c869e81aa5c22e/docs/architecture.png)](docs/architecture.png)
+
+图中为分端口部署示例。默认 Web 管理和 Webhook 收件共用 `8088`，也可将收件单独放在 `8089`。HTTP MCP 优先使用 `8090`，实际地址以安装输出为准。内网 AI 直接连接 `/mcp`，无需 SSH；同机客户端仍可使用 stdio。
+
+[查看矢量图](docs/architecture.svg) · [设备上报](docs/ingest.md) · [MCP 接入](docs/mcp.md#独立-http-mcp) · [网关发送](docs/send.md)
+
+## 功能概览
 
 - **Web**：手机和桌面共用。按设备、SIM、日期、发件人、正文和类别筛选；未读、收藏、批量已读、删除、实时刷新；CSV、Excel 与在线 SQLite 备份。前端无 CDN、无跟踪脚本，无需构建。
 - **多卡**：设备独立密钥，支持轮换、禁用与嵌套 JSON 映射。一个设备可带多卡，按 `(deviceId, sim)` 区分。按外部 ID 去重，无 ID 时在 120 秒内合并同卡、同发件人、同正文的重试；这也可能合并确实重复的通知。换实体卡请改 `sim` 标识，避免沿用旧余额。

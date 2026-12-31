@@ -8,6 +8,12 @@
 
 ## 独立 HTTP MCP
 
+AI 客户端只需连接独立的 `/mcp` 接口。例如，服务器地址为 `192.168.1.20`、MCP 端口为 `8090` 时，连接地址是 `https://192.168.1.20:8090/mcp`。不要填写管理后台或短信上报地址。
+
+[![简信内网架构：AI 通过独立 MCP 接口查询本地收件箱，授权后由发送网关下发短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@baa96acf1f53c5d9131cee1bd1c869e81aa5c22e/docs/architecture.png)](architecture.png)
+
+图中的 `8089` 是可选的独立收件端口，不是 MCP 的前置条件。[查看矢量图](architecture.svg) · [系统架构说明](../README.md#系统架构)
+
 **给安装 AI 的步骤**：按首页安装命令使用服务器的内网 IPv4。脚本自动在 `8090` 至 `8099` 依次选择首个可用端口，写入 `mcpPort`，随简信服务启动，重启保持不变。使用实际输出的 `https://服务器IP:端口/mcp`，不走管理或 Webhook 端口。仅在明确选择 `--http-only` 时使用明文 HTTP，令牌和短信都可被窃听，仅限可信隔离内网。HTTPS 客户端必须信任已核验的服务证书，不能跳过验证或擅自降级。
 
 1. 安装脚本会验证两套配置并只打印地址、文件路径和验证结果。`~/.local/state/simpost/mcp-http.json` 是完整连接（9 个工具），`mcp-http-readonly.json` 是独立只读连接（8 个工具）。两者都含私有 Bearer 令牌，权限 600，不进入网页、日志或聊天。不要把它们放进仓库、URL 或共享目录。
