@@ -12,6 +12,7 @@ const validName = name => typeof name === 'string' && !!name.trim() && name.leng
   !/[\p{Cc}\p{Cf}]/u.test(name)
 const validScope = value => value === 'read' || value === 'full'
 const maxClients = 64
+const pairingMinutes = 6
 
 function prompt(url, fingerprint, code, scope) {
   const transport = fingerprint ? `--fingerprint ${fingerprint}` : '--http-only'
@@ -21,11 +22,11 @@ function prompt(url, fingerprint, code, scope) {
 使用 https://github.com/shijingyu/simpost 的 v${version} 版 deploy/pair-mcp.js。先核对脚本文件的 SHA-256 为 ${scriptHash}，不一致就停止。在客户端本机使用 Node.js 22.16+，无需安装依赖。WorkBuddy 执行：
 node deploy/pair-mcp.js --url ${url} ${transport} --workbuddy
 其他兼容 mcpServers 的客户端请把 --workbuddy 改为 --config 加已获授权的私有 JSON 绝对路径；不支持此格式时先说明，不要猜测或覆盖配置。
-一次性配对码：${code}（生成后 5 分钟内有效）。仅通过标准输入交给脚本，不要写入命令行参数或文件。请保持进程运行，显示脚本返回的 6 位核对码，等我在简信后台核对来源并批准，不要替我确认。
+一次性配对码：${code}（生成后 ${pairingMinutes} 分钟内有效）。仅通过标准输入交给脚本，不要写入命令行参数或文件。脚本会自动兑换授权并写入客户端配置，无需回简信后台确认。不要手工调用配对接口或重复提交。
 不要回显凭据、输出完整配置、读取短信或试发。保留原连接，重新加载客户端后仅用工具列表验收。${fingerprint ? '客户端也须信任已核验的证书，禁止跳过 TLS 校验。' : '仅限可信隔离内网，当前 HTTP 会明文传输凭据与短信。'}`
 }
 
-// Pairing challenges and poll tickets never survive a restart. Only token digests
+// Invitations never survive a restart. Only token digests
 // and management metadata are persisted, outside the downloadable inbox backup.
 export function openClients({ dir, url, fingerprint, profile, active, now = Date.now }) {
   const file = join(dir, 'mcp-http-clients.json')
@@ -72,14 +73,16 @@ export function openClients({ dir, url, fingerprint, profile, active, now = Date
   }
   function pairInfo() {
     if (!pending) return null
-    const { id, name, scope, status, expiresAt, ip, verify } = pending
-    return { id, name, scope, status, expiresAt, ip, verify }
+    const { id, name, scope, expiresAt } = pending
+    return { id, name, scope, expiresAt }
   }
   function admin(action, data, sid) {
     expire()
     if (action === 'list') return { enabled: true, url, fingerprint, httpOnly: !fingerprint, now: now(), pair: pairInfo(),
       clients: clients.map(({ id, name, scope, legacy, createdAt, lastSeen, ip }) => ({ id, name, scope, legacy, createdAt, lastSeen, ip })) }
     if (action === 'pair') {
+      // An older open tab still promises a second approval step. Fail closed.
+      check(data.autoGrant === true, '配对方式已更新，请刷新页面后重新生成配对码', 409)
       check(!pending, '已有配对进行中，请先取消或等待过期', 409)
       check(clients.length < maxClients + 2, '最多授权 64 个独立客户端', 409)
       check(validName(data.name) && validScope(data.scope), '请输入 1–40 字的客户端名称并选择权限')
@@ -87,17 +90,13 @@ export function openClients({ dir, url, fingerprint, profile, active, now = Date
       const name = data.name.trim(), scope = data.scope, code = digits(8)
       check(!clients.some(c => c.name === name), '客户端名称已存在，请更换名称或先撤销旧授权', 409)
       const instruction = prompt(url, fingerprint, code, scope)
-      pending = { sid, id: randomUUID(), name, scope, expiresAt: now() + 300000, status: 'waiting', ip: '', verify: '',
+      pending = { sid, id: randomUUID(), name, scope, expiresAt: now() + pairingMinutes * 60000,
         codeHash: digest(code), attempts: 0 }
       return { pair: pairInfo(), code, prompt: instruction }
     }
-    if (action === 'cancel' || action === 'approve') {
+    if (action === 'cancel') {
       check(pending && pending.id === data.id, '配对已失效，请刷新', 409)
-      if (action === 'cancel') pending = undefined
-      else {
-        check(pending.status === 'pending' && pending.verify === data.verify, '请核对当前配对请求', 409)
-        pending.status = 'approved'
-      }
+      pending = undefined
       return { ok: true }
     }
     check(action === 'revoke' || action === 'rotate', '未找到接口', 404)
@@ -113,28 +112,20 @@ export function openClients({ dir, url, fingerprint, profile, active, now = Date
     }
     return { ok: true }
   }
-  function claim({ code }, ip) {
+  function redeem({ code }, ip) {
     expire()
     const invalid = '配对码无效、已使用或已过期'
-    check(pending?.status === 'waiting', invalid, 403)
+    check(pending, invalid, 403)
     if (typeof code !== 'string' || !/^\d{8}$/.test(code) || !matches(code, pending.codeHash)) {
       if (++pending.attempts >= 5) pending = undefined
       check(false, invalid, 403)
     }
-    const ticket = secret(), verify = digits(6)
-    delete pending.codeHash
-    Object.assign(pending, { ip, status: 'pending', verify, ticketHash: digest(ticket) })
-    return { ticket, verify, scope: pending.scope, expiresAt: pending.expiresAt, remainingMs: Math.max(0, pending.expiresAt - now()) }
-  }
-  function poll({ ticket }, ip) {
-    expire()
-    check(pending?.ticketHash && ip === pending.ip && typeof ticket === 'string' && matches(ticket, pending.ticketHash),
-      '配对请求已失效', 403)
-    if (pending.status !== 'approved') return { status: 'pending' }
-    const { name, scope, id } = pending, token = 'sp_client_' + secret()
-    save([{ id, name, scope, ip, hash: digest('Bearer ' + token), legacy: false, createdAt: now(), lastSeen: 0 }, ...clients])
+    // Consume before issuing. A concurrent request cannot redeem the same code.
+    const { name, scope, id } = pending
     pending = undefined
-    return { status: 'approved', scope, token }
+    const token = 'sp_client_' + secret()
+    save([{ id, name, scope, ip, hash: digest('Bearer ' + token), legacy: false, createdAt: now(), lastSeen: 0 }, ...clients])
+    return { scope, token }
   }
   function authorize(auth) {
     if (!auth || auth.length > 96) return
@@ -149,5 +140,5 @@ export function openClients({ dir, url, fingerprint, profile, active, now = Date
     expire()
     if (dirty && (force || now() - flushed >= 60000)) save(clients)
   }
-  return { admin, claim, poll, authorize, seen, flush, expire }
+  return { admin, redeem, authorize, seen, flush, expire }
 }

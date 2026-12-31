@@ -240,7 +240,7 @@ export async function start(config, dir = dataDir, file = null) {
       if (!clients) return { enabled: false }
       return { ...clients.admin('list'), sendEnabled: sender.enabled() }
     }
-    const mcp = /^\/api\/mcp\/(pair|approve|cancel|revoke|rotate)$/.exec(path)
+    const mcp = /^\/api\/mcp\/(pair|cancel|revoke|rotate)$/.exec(path)
     if (mcp && method === 'POST') {
       check(clients && !closing, '独立 MCP 未启用', 409)
       const action = mcp[1], data = await body(req, 4096)

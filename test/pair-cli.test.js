@@ -11,10 +11,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const cli = fileURLToPath(new URL('../deploy/pair-mcp.js', import.meta.url))
-const code = '00123456', ticket = 'x'.repeat(43), token = 'sp_client_' + 'z'.repeat(43)
+const code = '00123456', token = 'sp_client_' + 'z'.repeat(43)
 const names = ['sms_unread', 'sms_devices', 'sms_list', 'sms_balance', 'sms_search', 'sms_read', 'sms_statistics', 'sms_parcels']
 
-async function fixture(t, { secure = false, scope = 'read', pending = false, onClaim, badList, redirect } = {}) {
+async function fixture(t, { secure = false, scope = 'read', onRedeem, badList, redirect } = {}) {
   const base = join(realpathSync(tmpdir()), 'sp-pair-'), home = mkdtempSync(base)
   const log = [], file = join(home, 'client.json'), dir = join(home, '.workbuddy')
   let server, pin
@@ -30,14 +30,9 @@ async function fixture(t, { secure = false, scope = 'read', pending = false, onC
     log.push({ path: req.url, input, auth: req.headers.authorization })
     const reply = data => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)) }
     if (redirect) { res.writeHead(307, { Location: '/other' }); return res.end(token) }
-    if (req.url === '/pair/claim') {
-      onClaim?.(file)
-      // The server clock is behind the client. Only the remaining duration is portable.
-      return reply({ ticket, scope, verify: '000123', expiresAt: Date.now() - 60000, remainingMs: 240000 })
-    }
-    if (req.url === '/pair/poll') {
-      if (pending) { pending = false; return reply({ status: 'pending' }) }
-      return reply({ status: 'approved', token, scope })
+    if (req.url === '/pair/redeem') {
+      onRedeem?.(file)
+      return reply({ token, scope })
     }
     if (input.method === 'notifications/initialized') { res.writeHead(202); return res.end() }
     const list = scope === 'full' || badList ? [...names, 'sms_send'] : names
@@ -62,24 +57,23 @@ async function fixture(t, { secure = false, scope = 'read', pending = false, onC
     for (const stream of [proc.stdout, proc.stderr]) stream.on('data', data => { output += data.toString() })
     proc.stdin.end(line + '\n')
     const [exit] = await once(proc, 'close')
-    assert.ok(exit !== null && ![token, code, ticket, 'existing-secret'].some(secret => output.includes(secret)))
+    assert.ok(exit !== null && ![token, code, 'existing-secret'].some(secret => output.includes(secret)))
     return { output, exit }
   }
   const plain = ['--url', url, '--http-only', '--config', file]
   return { home, file, dir, pin, url, log, run, plain }
 }
 
-test('配对 CLI：WorkBuddy 用户级配置；保留前导零、等待批准、只握手和列出九个工具', async t => {
-  const { dir, log, url, run } = await fixture(t, { scope: 'full', pending: true })
+test('配对 CLI：WorkBuddy 用户级配置；保留前导零、一次请求自动授权、只握手和列出九个工具', async t => {
+  const { dir, log, url, run } = await fixture(t, { scope: 'full' })
   const { output, exit } = await run(['--workbuddy', '--url', url, '--http-only'])
   assert.equal(exit, 0, output)
-  assert.match(output, /核对码：000123/); assert.match(output, /9 个工具已验证/)
-  assert.deepEqual(log.map(x => x.path), ['/pair/claim', '/pair/poll', '/pair/poll', '/mcp', '/mcp', '/mcp'])
-  assert.deepEqual(log.slice(0, 3).map(x => x.input), [{ code }, { ticket }, { ticket }])
-  assert.ok(log.slice(0, 3).every(x => !x.auth))
-  assert.deepEqual(log.slice(3).map(x => x.input.method), ['initialize', 'notifications/initialized', 'tools/list'])
+  assert.doesNotMatch(output, /核对码|批准/); assert.match(output, /9 个工具已验证/)
+  assert.deepEqual(log.map(x => x.path), ['/pair/redeem', '/mcp', '/mcp', '/mcp'])
+  assert.deepEqual(log[0].input, { code }); assert.equal(log[0].auth, undefined)
+  assert.deepEqual(log.slice(1).map(x => x.input.method), ['initialize', 'notifications/initialized', 'tools/list'])
   const auth = 'Bearer ' + token
-  assert.ok(log.slice(3).every(x => x.auth === auth))
+  assert.ok(log.slice(1).every(x => x.auth === auth))
   const target = join(dir, 'mcp.json')
   assert.equal(statSync(target).mode & 0o777, 0o600)
   assert.deepEqual(JSON.parse(readFileSync(target)), { mcpServers: { simpost: { type: 'http', url, headers: { Authorization: auth } } } })
@@ -130,10 +124,10 @@ test('配对 CLI：不跟随重定向，不输出服务端错误正文', async t
   assert.equal(exit, 1); assert.match(output, /307/); assert.equal(log.length, 1)
 })
 
-test('配对 CLI：拒绝覆盖并发修改或接受错误权限；已批准后提示撤销', async t => {
+test('配对 CLI：拒绝覆盖并发修改或接受错误权限；自动授权后失败提示撤销', async t => {
   await Promise.all([true, false].map(async badList => {
     const { file, run, plain } = await fixture(t, { badList,
-      onClaim: badList ? undefined : file => writeFileSync(file, '{"edited":true}') })
+      onRedeem: badList ? undefined : file => writeFileSync(file, '{"edited":true}') })
     writeFileSync(file, '{}')
     const { exit, output } = await run(plain)
     assert.equal(exit, 1); assert.match(output, /撤销/); assert.match(output, badList ? /工具列表/ : /配置发生变化/)

@@ -53,19 +53,17 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/mcp` | 未启用时 `{enabled:false}`。启用后返回 `url,httpOnly,fingerprint,sendEnabled,now,pair,clients` 等；列表仅含 `id,name,scope,legacy,createdAt,lastSeen,ip`。`legacy` 表示内置共享凭据。不会返回长期令牌、令牌摘要、短码或领取票据。 |
-| `POST /api/mcp/pair` | `{name,scope,password}`，HTTP 另需 `confirmPlain:true`。名称 1–40 字且不能重复。返回 `{pair,code,prompt}`；8 位短码和包含短码的提示词仅返回这一次。 |
-| `POST /api/mcp/approve` | `{id,verify}`，须人工核对 IP 和客户端的 6 位核对码，仅 `pending` 可批准。 |
-| `POST /api/mcp/cancel` | `{id}`，取消未领取的邀请，包括拒绝已提交的请求。 |
+| `GET /api/mcp` | 未启用时 `{enabled:false}`。启用后返回 `url,httpOnly,fingerprint,sendEnabled,now,pair,clients` 等；`pair` 为 `null` 或 `{id,name,scope,expiresAt}`。客户端列表仅含 `id,name,scope,legacy,createdAt,lastSeen,ip`。`legacy` 表示内置共享凭据。不会返回长期令牌、令牌摘要或短码。 |
+| `POST /api/mcp/pair` | `{name,scope,password,autoGrant:true}`，HTTP 另需 `confirmPlain:true`。名称 1–40 字且不能重复。旧版页面未声明自动授权时返回 409，需刷新。返回 `{pair,code,prompt}`；8 位短码和包含短码的提示词仅返回这一次。 |
+| `POST /api/mcp/cancel` | `{id}`，取消未兑换的邀请。已兑换请使用撤销接口。 |
 | `POST /api/mcp/revoke` | `{id}`，撤销单个独立授权，后续 MCP 请求返回 401。 |
 | `POST /api/mcp/rotate` | `{id,password}`，仅用于轮换对应的共享凭据，所有共用该凭据的连接必须更新。 |
 
-**独立 MCP 端口**还提供两个配对专用接口（不是 MCP 工具）。只接受 `POST`、`application/json`，请求体上限 1 KiB，禁用查询串，按来源 IP 限速。优先使用[配对程序](mcp.md#一次性配对)，不要让 AI 手工调用接口打印响应。
+**独立 MCP 端口**的 `POST /pair/redeem` 用于一次性自动授权（不是 MCP 工具）。只接受 `application/json`，请求体上限 1 KiB，禁用查询串，每 IP 每分钟最多 10 次。使用[配对程序](mcp.md#一次性配对)，不要让 AI 手工调用接口打印响应。
 
-1. `POST /pair/claim`，传 `{code}`，返回 `{ticket,verify,scope,expiresAt,remainingMs}`。客户端按剩余毫秒数 `remainingMs` 倒计时，过期以服务端为准。每 IP 每分钟最多 10 次。短码为字符串，5 次错误即失效；首次成功即消费，`waiting` 转为 `pending`。不接受客户端自行决定权限。
-2. 原 IP 每 2 秒 `POST /pair/poll`，传 `{ticket}`，每 IP 每分钟最多 90 次。待确认时返回 `{status:"pending"}`。批准后仅首次成功返回 `{status:"approved",scope,token}`；不得记录或展示响应。失败或过期返回 403。使用 `Authorization: Bearer <token>` 连接同源 `/mcp`，不使用管理员 Cookie。
+传 `{code}`，`code` 为 8 位数字字符串，保留前导零。自生成起 6 分钟内有效，累计 5 次错误即失效。首次成功兑换立即消费短码并返回 `{scope,token}`，名称和权限只取自管理员创建的邀请。无效、已使用或过期返回 403。不得记录或展示响应；使用 `Authorization: Bearer <token>` 连接同源 `/mcp`，不使用管理员 Cookie。
 
-短码、核对码与票据只用于当前邀请，有效期从生成时起算 5 分钟，不能当作 MCP 访问令牌。已发放的长期凭据需单独撤销。配对信息和客户端授权不在网页 SQLite 备份中。
+v0.10.0 起移除旧的 `/pair/claim`、`/pair/poll` 和 `/api/mcp/approve`，不再轮询或二次确认。已发放的长期凭据需单独撤销。配对信息和客户端授权不在网页 SQLite 备份中。
 
 ## 短信发送设置
 

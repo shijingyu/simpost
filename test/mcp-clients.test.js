@@ -20,38 +20,38 @@ function temp(t) {
   return dir
 }
 
-test('配对：错误五次、超时、重启、取消或管理员退出均失效；领取仅限原 IP', t => {
+test('配对：6 分钟有效，错误五次、超时、重启、取消或管理员退出均失效', t => {
   const dir = temp(t), ip = '127.0.0.1'
   let clock = 100000, loggedIn = true
   const options = { dir, url: 'https://127.0.0.1:8090/mcp', fingerprint: 'ab'.repeat(32),
     profile: read => read ? 'fake-read' : 'fake-full', active: () => loggedIn, now: () => clock }
   const c = openClients(options)
-  const issue = () => c.admin('pair', { name: '笔记本', scope: 'full' }, 'session')
+  const issue = () => c.admin('pair', { name: '笔记本', scope: 'full', autoGrant: true }, 'session')
   const pair = issue()
   assert.ok(pair.prompt.includes('--fingerprint ' + options.fingerprint))
   assert.ok(pair.prompt.includes(createHash('sha256').update(readFileSync(new URL('../deploy/pair-mcp.js', import.meta.url))).digest('hex')))
-  assert.doesNotMatch(pair.prompt, /http-only/)
+  assert.match(pair.prompt, /6 分钟/)
+  assert.doesNotMatch(pair.prompt, /http-only|核对码|等待批准/)
+  assert.equal(pair.pair.expiresAt - clock, 360000)
   assert.throws(issue, { status: 409 })
   const wrong = pair.code === '00000000' ? '00000001' : '00000000'
-  for (let i = 0; i < 5; i++) assert.throws(() => c.claim({ code: wrong }, ip), { status: 403 })
-  assert.throws(() => c.claim(pair, ip), { status: 403 })
-  const expired = issue(); clock += 300000
-  assert.throws(() => c.claim(expired, ip), { status: 403 })
-  const a = issue(); clock += 37000
-  const claim = c.claim(a, ip)
-  assert.equal(claim.remainingMs, 263000)
-  assert.throws(() => c.poll(claim, '127.0.0.2'), { status: 403 })
-  assert.throws(() => c.admin('approve', { id: a.pair.id, verify: 'wrong' }), { status: 409 })
-  assert.deepEqual(c.poll(claim, ip), { status: 'pending' })
-  c.admin('approve', { id: a.pair.id, verify: claim.verify }); clock += 300000
-  assert.throws(() => c.poll(claim, ip), { status: 403 })
-  const b = issue(), bClaim = c.claim(b, ip); loggedIn = false
-  assert.throws(() => c.poll(bClaim, ip), { status: 403 }); loggedIn = true
+  for (let i = 0; i < 5; i++) assert.throws(() => c.redeem({ code: wrong }, ip), { status: 403 })
+  assert.throws(() => c.redeem(pair, ip), { status: 403 })
+  const expired = issue(); clock += 360000
+  assert.throws(() => c.redeem(expired, ip), { status: 403 })
+  const b = issue(); loggedIn = false
+  assert.throws(() => c.redeem(b, ip), { status: 403 }); loggedIn = true
   const cancel = issue(); c.admin('cancel', { id: cancel.pair.id })
-  assert.throws(() => c.claim(cancel, ip), { status: 403 })
+  assert.throws(() => c.redeem(cancel, ip), { status: 403 })
   const pending = issue()
-  assert.throws(() => openClients(options).claim(pending, ip), { status: 403 })
+  assert.throws(() => openClients(options).redeem(pending, ip), { status: 403 })
   assert.equal(c.admin('list').clients.length, 2)
+  clock += 359999
+  const grant = c.redeem(pending, ip)
+  assert.equal(grant.scope, 'full'); assert.equal(c.admin('list').pair, null)
+  assert.throws(() => c.redeem(pending, ip), { status: 403 })
+  clock += 360000
+  assert.equal(c.authorize(`Bearer ${grant.token}`).id, pending.pair.id)
   chmodSync(join(dir, 'mcp-http-clients.json'), 0o644)
   assert.throws(() => openClients(options), /权限/)
 })
@@ -61,10 +61,8 @@ test('配对：独立授权只存摘要，按客户端撤销，端点改变不�
   const options = { dir, url: 'http://127.0.0.1:8090/mcp', fingerprint: '',
     profile: read => read ? 'fake-read' : 'fake-full', active: () => true }
   const c = openClients(options)
-  const a = c.admin('pair', { name: 'Windows', scope: 'read', confirmPlain: true }, 'session')
-  const claim = c.claim(a, ip)
-  c.admin('approve', { id: a.pair.id, verify: claim.verify })
-  const { token } = c.poll(claim, ip), auth = `Bearer ${token}`
+  const a = c.admin('pair', { name: 'Windows', scope: 'read', confirmPlain: true, autoGrant: true }, 'session')
+  const { token } = c.redeem(a, ip), auth = `Bearer ${token}`
   const path = join(dir, 'mcp-http-clients.json')
   assert.equal(statSync(path).mode & 0o777, 0o600)
   assert.ok(!readFileSync(path, 'utf8').includes(token))
@@ -76,10 +74,8 @@ test('配对：独立授权只存摘要，按客户端撤销，端点改变不�
   assert.throws(() => c.seen(row, ip), { status: 401 })
   assert.equal(openClients(options).authorize(auth), undefined)
   assert.equal(c.authorize('fake-full').scope, 'full')
-  const b = c.admin('pair', { name: 'Mac', scope: 'full', confirmPlain: true }, 'session')
-  const second = c.claim(b, ip)
-  c.admin('approve', { id: b.pair.id, verify: second.verify })
-  const full = `Bearer ${c.poll(second, ip).token}`
+  const b = c.admin('pair', { name: 'Mac', scope: 'full', confirmPlain: true, autoGrant: true }, 'session')
+  const full = `Bearer ${c.redeem(b, ip).token}`
   assert.equal(openClients({ ...options, url: 'http://127.0.0.1:8091/mcp' }).authorize(full), undefined)
   assert.equal(openClients(options).authorize(full), undefined)
 })
@@ -111,13 +107,38 @@ async function fixture(t) {
   return { dir, url, password, req, restart, close: () => app.close(), config }
 }
 
+test('HTTP：同一码并发兑换仅成功一次，旧脚本不消耗配对码，不能提升权限', async t => {
+  const { url, password, req, close } = await fixture(t)
+  try {
+    const fields = { name: 'WorkBuddy', scope: 'read', password, confirmPlain: true }
+    await req('/api/mcp/pair', fields, 409) // stale UI expecting a separate approval
+    const { code, pair } = await req('/api/mcp/pair', { ...fields, autoGrant: true })
+    await req('/pair/claim', { code }, 404)
+    await req('/pair/poll', {}, 404)
+    await req('/api/mcp/approve', { id: pair.id }, 404)
+    const send = () => fetch(new URL('/pair/redeem', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, scope: 'full', name: 'fake' }) })
+    const responses = await Promise.all([send(), send()])
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 403])
+    for (const r of responses) {
+      const body = await r.json()
+      if (r.ok) { assert.equal(body.scope, 'read'); assert.match(body.token, /^sp_client_[\w-]{43}$/) }
+      else assert.equal(body.token, undefined)
+    }
+    const info = await req('/api/mcp')
+    assert.equal(info.pair, null); assert.equal(info.clients.length, 3)
+    assert.equal(info.clients[0].name, fields.name); assert.equal(info.clients[0].id, pair.id)
+    await req('/api/mcp/cancel', { id: pair.id }, 409)
+  } finally { await close() }
+})
+
 test('HTTP：管理员隔离、单次领取、拒绝串用、权限列表、最近访问与独立撤销', async t => {
   const { dir, url, password, req, restart, close, config } = await fixture(t)
   try {
     const info = () => req('/api/mcp')
     const tools = async (token, status = 200) => (await req('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, status,
       { Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` })).result?.tools
-    const fields = { name: 'WorkBuddy', scope: 'read', password, confirmPlain: true }
+    const fields = { name: 'WorkBuddy', scope: 'read', password, confirmPlain: true, autoGrant: true }
     await req('/api/mcp', undefined, 401, { cookie: '' })
     await req('/api/demo/mcp', undefined, 404)
     await req('/api/demo/mcp/pair', fields, 404)
@@ -126,9 +147,9 @@ test('HTTP：管理员隔离、单次领取、拒绝串用、权限列表、最�
     await req('/api/mcp/pair', { ...fields, confirmPlain: false }, 400)
     await req('/api/mcp/pair', { ...fields, scope: 'admin' }, 400)
     await req('/api/mcp/pair', { ...fields, name: 'bad\nname' }, 400)
-    await req('/pair/claim', {}, 403, { Origin: 'http://other.invalid' })
-    await req('/pair/claim', undefined, 405)
-    await req('/pair/poll?ticket=fake', {}, 404)
+    await req('/pair/redeem', {}, 403, { Origin: 'http://other.invalid' })
+    await req('/pair/redeem', undefined, 405)
+    await req('/pair/redeem?code=fake', {}, 404)
     const initial = await info()
     assert.equal(initial.url, url); assert.equal(initial.sendEnabled, false)
     assert.equal(initial.clients.filter(c => c.legacy).length, 2)
@@ -138,17 +159,13 @@ test('HTTP：管理员隔离、单次领取、拒绝串用、权限列表、最�
       assert.doesNotMatch(prompt, /Bearer sp_|sp_client_/); assert.ok(!prompt.includes(password))
       assert.equal((await info()).pair.code, undefined)
       await tools(code, 401)
-      const { ticket, verify } = await req('/pair/claim', { code, scope: 'full' })
-      assert.match(verify, /^\d{6}$/); assert.match(ticket, /^[\w-]{43}$/)
-      await req('/pair/claim', { code }, 403); await req('/pair/poll', { ticket: 'invalid' }, 403)
-      assert.deepEqual(await req('/pair/poll', { ticket }), { status: 'pending' })
-      const state = await info()
-      assert.equal(state.pair.verify, verify); assert.equal(state.pair.ip, '127.0.0.1')
-      assert.ok(!JSON.stringify(state).includes(ticket))
-      await req('/api/mcp/approve', { id: pair.id, verify })
-      const result = await req('/pair/poll', { ticket })
+      const result = await req('/pair/redeem', { code })
       assert.equal(result.scope, scope); assert.match(result.token, /^sp_client_[\w-]{43}$/)
-      await req('/pair/poll', { ticket }, 403)
+      assert.deepEqual(Object.keys(result).sort(), ['scope', 'token'])
+      await req('/pair/redeem', { code }, 403)
+      const state = await info()
+      assert.equal(state.pair, null); assert.equal(state.clients.find(c => c.id === pair.id).ip, '127.0.0.1')
+      assert.ok(!JSON.stringify(state).includes(result.token))
       return { token: result.token, id: pair.id }
     }
     const a = await pair('WorkBuddy', 'read'), b = await pair('Desktop', 'full')

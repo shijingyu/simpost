@@ -32,10 +32,10 @@ export function mountMcp(root, ui) {
     modal('添加 MCP 客户端', [field('客户端名称', name), field('访问权限', scope), full,
       summary.mcpOriginal ? warning('当前为原文模式。只读权限也能查询验证码等敏感内容，请仅授权可信客户端。') : null,
       state.httpOnly ? consent(plain, '我确认仅在可信隔离内网使用，接受 HTTP 明文传输密码、配对码、令牌和短信的风险。') : null,
-      field('管理员密码', pass, '验证后生成 5 分钟有效的一次性配对码。客户端连接后仍需在此核对并确认。')],
+      field('管理员密码', pass, '配对码 6 分钟内有效。首个成功使用它的客户端将自动获得所选权限，无需再次确认。')],
     [cancel(), submitPair], () => {
       if (!name.value.trim()) throw new Error('请输入客户端名称。');
-      const data = {name: name.value.trim(), scope: scope.value, password: pass.value, confirmPlain: plain.checked};
+      const data = {name: name.value.trim(), scope: scope.value, password: pass.value, confirmPlain: plain.checked, autoGrant: true};
       pass.value = '';
       return change('pair', data, submitPair);
     });
@@ -81,33 +81,19 @@ export function mountMcp(root, ui) {
     invitation.replaceChildren();
     invitation.hidden = !pair;
     if (!pair) return;
-    const {id, name, scope, ip, verify, status} = pair;
-    const pending = status === 'pending';
-    const stop = btn(pending ? '拒绝' : '取消配对', null, () => run(stop, () => change('cancel', {id})), 'link red');
+    const {id, name, scope} = pair;
+    const stop = btn('取消配对', null, () => run(stop, () => change('cancel', {id})), 'link red');
     const clock = span('mc-clock');
-    const stage = {waiting: '等待连接', pending: '待确认', approved: '已批准'}[status];
-    invitation.append(div('split mc-line', el('h3', {}, `${stage} · ${name}`), clock),
+    invitation.append(div('split mc-line', el('h3', {}, `等待连接 · ${name}`), clock),
       div('split mc-line', span('', scopeText(scope)), stop));
-    if (status === 'waiting') {
-      if (issued?.id === id) {
-        const copy = copyButton(issued.prompt, '复制 AI 接入提示词');
-        copy.className = 'btn primary';
-        invitation.append(div('mc-line actions', div('mc-code', span('', '配对码'), el('b', {}, issued.code)), copy),
-          muted('将提示词粘贴到要接入的 AI 客户端，再回到这里确认。提示词含一次性配对码，请勿公开。'),
-          el('details', {}, el('summary', {}, '查看提示词或手动复制'),
-            el('textarea', {readonly: true, spellcheck: 'false', rows: 6, 'aria-label': 'AI 接入提示词'}, issued.prompt)));
-      } else invitation.append(muted('等待客户端连接。配对码仅在生成时显示，若已丢失，请取消后重新生成。'));
-    } else if (pending) {
-      const check = input('verify', {type: 'checkbox'});
-      const approve = btn('确认授权', 'check', () => {
-        if (check.checked) run(approve, () => change('approve', {id, verify}));
-      }, 'btn primary');
-      approve.disabled = true;
-      check.onchange = () => { approve.disabled = !check.checked; };
-      invitation.append(div('mc-line actions', div('mc-code', span('', '核对码'), el('b', {}, verify)), span('', `来源 IP：${ip}`)),
-        muted('授权前请查看客户端显示的核对码。若信息不一致或不是本人操作，请拒绝。'),
-        consent(check, '已核对来源 IP 和客户端显示的 6 位核对码'), approve);
-    } else invitation.append(muted('已确认授权，正在等待客户端领取凭据。请保持客户端运行。'));
+    if (issued?.id === id) {
+      const copy = copyButton(issued.prompt, '复制 AI 接入提示词');
+      copy.className = 'btn primary';
+      invitation.append(div('mc-line actions', div('mc-code', span('', '配对码'), el('b', {}, issued.code)), copy),
+        muted('只发给可信客户端。首个成功使用此码的客户端会自动获权，无需回到本页确认。'),
+        el('details', {}, el('summary', {}, '查看提示词或手动复制'),
+          el('textarea', {readonly: true, spellcheck: 'false', rows: 6, 'aria-label': 'AI 接入提示词'}, issued.prompt)));
+    } else invitation.append(muted('配对码仅在生成时显示，使用后自动授权。若已丢失或误发，请立即取消配对。'));
     function countdown() {
       const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       clock.textContent = `剩余 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -140,7 +126,7 @@ export function mountMcp(root, ui) {
       service.replaceChildren(div('mc-line actions', el('code', {}, data.url), copyButton(data.url, '复制地址')),
         div('mc-meta', 'Streamable HTTP', span('', queryMode),
           span('', data.sendEnabled ? '短信直发已开启' : '短信直发已关闭')),
-        muted('添加客户端后，复制一次性配对提示词给 WorkBuddy 等 AI，再回到这里确认授权。'),
+        muted('添加客户端后，把接入提示词发给 WorkBuddy 等可信 AI。配对码 6 分钟内有效，使用一次即自动授权。'),
         ...privacy,
         ...(data.httpOnly ? [warning('当前使用 HTTP，配对码、令牌和短信均以明文传输。仅限可信隔离内网。')] : []));
     }
@@ -149,7 +135,7 @@ export function mountMcp(root, ui) {
       if (data.clients.some(c => c.id === previous.pair.id)) toast('配对完成，客户端已加入授权列表');
       else toast('配对已取消或失效，需要接入时请重新生成配对码');
     }
-    if (data.pair?.status !== 'waiting' || data.pair.id !== issued?.id) issued = null;
+    if (data.pair?.id !== issued?.id) issued = null;
     if (JSON.stringify(previous?.pair) !== JSON.stringify(data.pair)) renderPair(data.pair);
     if (JSON.stringify(previous?.clients) !== JSON.stringify(data.clients)) renderClients(data.clients);
   }
@@ -164,8 +150,8 @@ export function mountMcp(root, ui) {
       if (!root.isConnected || current !== version) return;
       if (dialogAction?.isConnected) closeDialog();
       if (action === 'pair') issued = {id: result.pair.id, code: result.code, prompt: result.prompt};
-      else if (action !== 'cancel') toast(({approve: '已确认授权，请等待客户端领取凭据',
-        revoke: '已撤销该客户端的授权', rotate: '共享凭据已轮换，请更新相关连接'})[action]);
+      else if (action === 'revoke') toast('已撤销该客户端的授权');
+      else if (action === 'rotate') toast('共享凭据已轮换，请更新相关连接');
     } catch (e) {
       if (current === version && root.isConnected && (!dialogAction || dialogAction.isConnected)) throw e;
     } finally {

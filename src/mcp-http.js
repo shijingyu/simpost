@@ -46,12 +46,11 @@ export function mcpHandler({ url, clients, socket, sendSocket, allowed, rate, bo
     const ip = connection.remoteAddress
     check(allowed(ip) && headersDistinct.host?.length === 1 && headers.host === target.host, '地址不允许', 403)
     check(!headersDistinct.origin || (headersDistinct.origin.length === 1 && headers.origin === target.origin), '拒绝跨源请求', 403)
-    if (req.url === '/pair/claim' || req.url === '/pair/poll') {
+    // A distinct endpoint prevents old ticket-based clients from discarding a live token.
+    if (req.url === '/pair/redeem') {
       check(req.method === 'POST', '仅支持 POST', 405)
-      const claim = req.url === '/pair/claim'
-      rate((claim ? 'pair:' : 'poll:') + ip, claim ? 10 : 90)
-      const data = await body(req, 1024)
-      return claim ? clients.claim(data, ip) : clients.poll(data, ip)
+      rate('pair:' + ip, 10)
+      return clients.redeem(await body(req, 1024), ip)
     }
     check(req.url === '/mcp', '未找到接口', 404)
     rate('mcp:' + ip, 180)
