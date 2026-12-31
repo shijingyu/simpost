@@ -198,7 +198,7 @@ export async function start(config, dir = dataDir, file = null) {
         await old?.close()
         return { ok: true }
       }
-      check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?|send(?:\/preview)?)$/.test(path), '演示模式不提供此操作', 404)
+      check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?|send(?:\/preview)?|devices\/[\w-]+\/sims)$/.test(path), '演示模式不提供此操作', 404)
       if (!demo) loadDemo()
     }
     if (path === '/api/send' || path.startsWith('/api/send/')) {
@@ -266,6 +266,11 @@ export async function start(config, dir = dataDir, file = null) {
       if (method === 'PUT' && path === '/api/settings') return store.saveSettings(data)
       if (method === 'PUT' && path === '/api/rules') return inbox.saveRules(data.rules)
       if (method === 'POST' && path === '/api/read-all') return inbox.readAll(data.filters)
+      const sims = /^\/api\/devices\/([\w-]+)\/sims$/.exec(path)
+      if (sims && method === 'PUT') {
+        check(Array.isArray(data.sims), '请提供 SIM 卡列表')
+        return inbox.device('update', sims[1], { sims: data.sims, simRevision: data.simRevision })
+      }
       if (method === 'POST' && path === '/api/devices') return store.device('create', data.id, data)
       const device = /^\/api\/devices\/([\w-]+)(\/rotate)?$/.exec(path)
       if (device && method === 'PATCH' && !device[2]) return store.device('update', device[1], data)

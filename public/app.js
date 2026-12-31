@@ -88,6 +88,11 @@ let summary, source, toastTimer, searchTimer, fallbackTimer;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
 const count = n => n.toLocaleString('zh-CN');
 const deviceName = id => summary.devices.find(d => d.id === id)?.name || id;
+const localPhone = ({deviceId, sim}) => summary.devices.find(d => d.id === deviceId)?.sims.find(s => s.sim === sim)?.phone;
+function simLabel(card) {
+  const phone = localPhone(card);
+  return phone ? `${card.sim} · 尾号 ${phone.slice(-4)}` : card.sim;
+}
 const dateString = ms => new Date(ms).toLocaleDateString('sv-SE', {timeZone: summary.timezone});
 function time(ms, full = false) {
   if (ms == null) return '暂无记录';
@@ -109,7 +114,10 @@ function report(error) {
   if (error.name === 'AbortError') return;
   const message = error instanceof TypeError ? '连接失败，请检查网络后重试' : error.message;
   const feedback = $('dialog').open ? $('dialog-error') : !$('login').hidden ? $('login-error') : null;
-  if (feedback) feedback.textContent = message;
+  if (feedback) {
+    feedback.textContent = message;
+    if (dialog.open) feedback.scrollIntoView({block: 'center'});
+  }
   else toast(message);
 }
 const demoMode = new URLSearchParams(location.search).get('demo') === '1';
@@ -387,11 +395,13 @@ function drawMessages({total, items}) {
 const kind = m => categories.has(m.category) ? m.category : 'other';
 const categoryTag = m => span(`tag ${kind(m)}`, categories.get(kind(m)));
 const senderInfo = m => span('sender', span(`tile ${kind(m)}`, icon(kind(m))), span('truncate', m.sender));
-const origin = m => `${deviceName(m.deviceId)} / ${m.sim}`;
+const origin = m => `${deviceName(m.deviceId)} / ${simLabel(m)}`;
 function messageRow(m) {
+  const phone = localPhone(m);
   const open = el('button', {type: 'button', class: 'message-main', onclick: () => detail(m)},
     senderInfo(m), span('snippet', categoryTag(m), span('truncate', m.content)),
-    span('origin truncate', origin(m)), el('time', {title: time(m.receivedAt, true)}, time(m.receivedAt)));
+    el('span', {class: 'origin truncate', title: origin(m)}, `${deviceName(m.deviceId)} / ${m.sim}`,
+      phone ? el('small', {}, `尾号 ${phone.slice(-4)}`) : null), el('time', {title: time(m.receivedAt, true)}, time(m.receivedAt)));
   const star = iconBtn('star', m.starred ? '取消收藏' : '收藏', () => run(star,
     () => patchMessage(m, {starred: !m.starred})), !!m.starred);
   return div(`message${m.isRead ? '' : ' unread'}`, open, star, quickFields(m));
@@ -403,6 +413,8 @@ async function patchMessage(m, changes) {
 }
 function detail(m) {
   const info = [];
+  const phone = localPhone(m);
+  if (phone) info.push(muted(`该卡槽当前登记手机号：${phone}`));
   if (m.risk) info.push(div('warning', icon('risk'), m.risk));
   const fields = quickFields(m);
   if (m.courier) info.push(muted(`快递公司：${m.courier}`));
@@ -525,9 +537,20 @@ function select(name, values, placeholder) {
 }
 function filterDialog() {
   const devices = summary.devices.map(d => [d.id, `${d.name} · ${d.id}`]);
-  const cards = new Set(summary.cards.map(c => c.sim));
-  if (filters.sim) cards.add(filters.sim);
-  const fields = [field('设备', select('deviceId', devices, '全部设备')), field('SIM 卡', select('sim', [...cards].map(x => [x, x]), '全部 SIM 卡')),
+  const device = select('deviceId', devices, '全部设备'), slot = select('sim', [], '全部 SIM 卡');
+  function options(selected) {
+    const cards = new Map();
+    for (const c of summary.cards) {
+      if (device.value && device.value !== c.deviceId) continue;
+      cards.set(c.sim, cards.has(c.sim) ? c.sim : simLabel(c));
+    }
+    if (selected && !cards.has(selected)) cards.set(selected, selected);
+    slot.replaceChildren(el('option', {value: ''}, '全部 SIM 卡'),
+      ...Array.from(cards, ([value, label]) => el('option', {value, selected: selected === value}, label)));
+  }
+  options(filters.sim);
+  device.onchange = () => options('');
+  const fields = [field('设备', device), field('SIM 卡', slot),
     field('短信分类', select('category', categories, '全部分类')),
     div('form-grid', field('起始日期', input('from', {type: 'date', value: filters.from})), field('结束日期', input('to', {type: 'date', value: filters.to}))),
     muted(`按 ${summary.timezone} 计算，包含起止日期当天。`)];
@@ -595,7 +618,7 @@ function overview() {
         value == null ? '—' : formatter(value)), el('small', {}, timestamp == null ? '暂无记录' : time(timestamp, true)));
     }
     return el('section', {class: 'panel card'},
-      div('split', div('identity', span('tile sim', icon('sim', 22)), div('', el('h3', {}, c.sim), el('small', {}, deviceName(c.deviceId)))),
+      div('split', div('identity', span('tile sim', icon('sim', 22)), div('', el('h3', {}, simLabel(c)), el('small', {}, deviceName(c.deviceId)))),
         btn(`${count(c.count)} 条短信`, null, () => showMessages({deviceId: c.deviceId, sim: c.sim}), 'link')),
       div('stat-grid', stat('话费余额', c.balance, money, c.balanceAt, summary.settings.lowBalance),
         stat('剩余流量', c.dataMB, dataSize, c.dataAt, summary.settings.lowDataMB)));
@@ -631,19 +654,71 @@ function deviceInstructions(id, token) {
       muted('同一设备多张卡共用此地址和密钥。每条短信通过 sim 传入卡名，未提供时默认为 sim1。')));
   modal(token ? '保存设备密钥' : '接入说明', sections, [btn(token ? '已保存密钥' : '完成', 'check', closeDialog, 'btn primary')]);
 }
+function simEditor(device) {
+  const rows = div('sim-rows'), detected = div('sim-detected');
+  const known = summary.cards.filter(c => c.deviceId === device?.id && c.count);
+  const add = btn('添加 SIM 卡', 'plus', () => append(), 'link');
+  const total = el('h3', {});
+  const slots = () => Array.from(rows.querySelectorAll('[name=slot]'), node => node.value.trim());
+  function update() {
+    const used = new Set(slots());
+    total.textContent = `SIM 卡 · ${rows.childElementCount} / 32`;
+    add.disabled = rows.childElementCount >= 32;
+    const missing = known.filter(c => !used.has(c.sim) && !/[\x00-\x1f\x7f]/.test(c.sim));
+    detected.hidden = !missing.length || add.disabled;
+    detected.replaceChildren(el('small', {}, '已上报的卡槽，点击补填手机号：'), ...missing.map(c =>
+      btn(c.sim, 'plus', () => append(c), 'chip')));
+  }
+  function append(card) {
+    if (rows.childElementCount >= 32) return;
+    const used = new Set([...slots(), ...known.map(c => c.sim)]);
+    let n = 1;
+    while (used.has(`sim${n}`)) n++;
+    const slot = input('slot', {required: true, maxlength: 64, value: card?.sim ?? `sim${n}`, autocomplete: 'off', spellcheck: 'false'});
+    const phone = input('phone', {type: 'tel', maxlength: 32, value: card?.phone, placeholder: '可留空', autocomplete: 'off'});
+    const remove = iconBtn('trash', '移除此卡配置', () => { row.remove(); update(); });
+    const row = div('sim-row', field('卡槽标识', slot), field('手机号', phone), remove);
+    slot.oninput = update;
+    rows.append(row);
+    update();
+    if (row.isConnected) {
+      (card ? phone : slot).focus();
+      row.scrollIntoView({block: 'center'});
+    }
+  }
+  for (const card of device?.sims || []) append(card);
+  if (!device) append();
+  update();
+  const body = div('sim-editor', div('split', total, add),
+    el('small', {}, '卡槽标识须与设备上报的 sim 完全一致，未上报时默认为 sim1。'), rows, detected,
+    el('small', {}, '手机号用于识别当前卡槽。移除配置不删除历史短信，也不更改发送线路。'));
+  return {body, values: () => ({simRevision: device?.simRevision, sims: Array.from(rows.children, row => ({
+    sim: row.querySelector('[name=slot]').value.trim(), phone: row.querySelector('[name=phone]').value.trim(),
+  }))})};
+}
+function manageSims(device) {
+  const editor = simEditor(device);
+  modal('管理 SIM 卡', [div('identity', span('tile sim', icon('sim')), div('', el('h3', {}, device.name), el('small', {}, device.id))),
+    demoMode ? muted('演示数据仅保存在内存中，请勿填写真实号码。') : null, editor.body],
+  [cancel(), submit('保存 SIM 卡')], async () => {
+    await api(`devices/${encodeURIComponent(device.id)}/sims`, 'PUT', editor.values());
+    closeDialog(); toast('SIM 卡已保存'); refresh();
+  });
+}
 function deviceDialog(existing) {
   const id = input('id', {required: true, maxlength: 48, pattern: '[a-zA-Z0-9_\\-]{1,48}', value: existing?.id,
     readonly: !!existing, placeholder: '如 phone_01', title: '仅支持英文字母、数字、下划线和连字符'});
   const name = input('name', {required: true, maxlength: 64, value: existing?.name, placeholder: '给设备起个容易辨认的名称'});
+  const editor = simEditor(existing);
   const mapping = existing?.mapping || {};
   const labels = {sender: '发件人', content: '正文', receivedAt: '接收时间', sim: 'SIM 卡名', externalId: '消息标识', token: '密钥'};
   const fields = Object.entries(labels).map(([key, label]) => field(label, input(key, {placeholder: key, value: mapping[key], autocomplete: 'off'})));
   const details = el('details', {open: Object.keys(mapping).length > 0}, el('summary', {}, '高级设置 · 字段映射'),
     muted('转发工具使用不同字段名时，填写对应的 JSON 路径，如 data.text。留空使用默认字段。密钥栏只填路径，切勿直接填写密钥。'), div('form-grid', fields));
   modal(existing ? '编辑设备' : '添加设备', [field('设备名称', name), field('设备 ID', id, '1–48 位英文字母、数字、下划线或连字符，创建后不可更改。'),
-    div('help', icon('sim'), '一台多卡设备只需添加一次，转发时用 sim 字段区分卡槽。'), details],
+    editor.body, details],
     [cancel(), submit(existing ? '保存更改' : '创建并生成密钥')], async data => {
-      const payload = {name: data.get('name').trim(), mapping: {}};
+      const payload = {name: data.get('name').trim(), mapping: {}, ...editor.values()};
       if (!payload.name) throw new Error('请填写设备名称');
       for (const key of Object.keys(labels)) {
         const path = data.get(key).trim();
@@ -682,12 +757,18 @@ function devicesPage() {
       div('split', div('identity', span('tile', icon('devices', 22)), div('', el('h3', {}, d.name), el('small', {}, d.id))), pill(d.enabled ? '已启用' : '已禁用', d.enabled)),
       div('device-stats', span('muted', '最近上报'), time(d.lastSeen, true), span('muted', '已收短信'),
         btn(`${count(d.count)} 条`, null, () => showMessages({deviceId: d.id}), 'link')),
-      div('sim-list', cards.length ? cards.map(c => btn(c.sim, 'sim', () => showMessages({deviceId: d.id, sim: c.sim}), 'chip')) : span('muted', '等待设备首次上报 SIM 卡')),
+      div('sim-list', div('split', el('h3', {}, `SIM 卡 · ${cards.length}`), btn('管理 SIM 卡', 'edit', () => manageSims(d), 'link')),
+        cards.length ? cards.map(c => {
+          const config = d.sims.find(s => s.sim === c.sim);
+          return el('button', {type: 'button', class: 'sim-item', onclick: () => showMessages({deviceId: d.id, sim: c.sim})},
+            span('tile sim', icon('sim')), span('sim-info', el('b', {}, c.sim), el('small', {}, config ? config.phone || '未填手机号' : '自动识别 · 未登记')),
+            span('muted', c.count ? `${count(c.count)} 条` : '暂无短信'), icon('right', 16));
+        }) : muted('可先添加 SIM 卡，也可以等待设备上报。')),
       demoMode ? muted('演示设备 · 不接收外部上报') : div('device-actions', btn('接入说明', null, () => deviceInstructions(d.id), 'link'),
         btn('编辑', null, () => deviceDialog(d), 'link'), btn('重置密钥', null, () => rotate(d), 'link'),
         btn(d.enabled ? '禁用' : '启用', null, () => toggleDevice(d), d.enabled ? 'link red' : 'link')));
   });
-  $('view').replaceChildren(div('help', icon('sim', 20), '同一设备的多张 SIM 卡共用一个接收地址。转发时为每张卡指定不同的 sim 值，收到短信后会自动列出。'),
+  $('view').replaceChildren(div('help', icon('sim', 20), '同一设备的多张卡共用接收地址和密钥。点「管理 SIM 卡」添加卡槽和手机号，点卡片查看该卡的短信。'),
     devices.length ? div('card-grid', devices) : panel(empty('devices', '接入第一台设备', '创建专属的接收地址和密钥，再将它们填入设备的短信转发工具。', add())));
 }
 

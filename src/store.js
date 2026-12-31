@@ -15,6 +15,28 @@ const columns = 'id,deviceId,sim,sender,content,receivedAt,category,balance,data
 const ordered = 'ORDER BY receivedAt DESC,id DESC'
 const safeLabel = s => s.replace(/\D/g, '').length >= 7 ? 'card-' + hash(s).toString('hex').slice(0, 10) : s
 
+// A local number labels the current slot. It is not a sender, a webhook credential or a send route.
+function validateSims(rows) {
+  check(Array.isArray(rows) && rows.length <= 32, '每台设备最多配置 32 张 SIM 卡')
+  const slots = new Set(), numbers = new Set()
+  return rows.map((row, index) => {
+    const label = `第 ${index + 1} 张卡`
+    check(text(row?.sim, 64) && row.sim.isWellFormed() && !/[\x00-\x1f\x7f]/.test(row.sim), `${label}的卡槽标识无效`)
+    const sim = row.sim.trim()
+    check(!slots.has(sim), `${label}的卡槽标识重复`)
+    slots.add(sim)
+    const raw = row.phone === undefined ? '' : row.phone
+    check(typeof raw === 'string' && raw.length <= 32, `${label}的手机号无效`)
+    const phone = raw.trim().replace(/[ -]/g, '').replace(/^\+86(?=1[3-9]\d{9}$)/, '')
+    if (raw.trim()) {
+      check(/^(?:1[3-9]\d{9}|\+(?!86)[1-9]\d{6,14})$/.test(phone), `${label}请填写 11 位大陆手机号或带 + 区号的国际号码`)
+      check(!numbers.has(phone), `${label}的手机号重复`)
+      numbers.add(phone)
+    }
+    return { sim, phone }
+  })
+}
+
 export function integer(s, max = Number.MAX_SAFE_INTEGER, min = 1) {
   check(/^\d+$/.test(String(s)) && Number.isSafeInteger(Number(s)) && +s >= min && +s <= max, '数字参数超出范围')
   return Number(s)
@@ -76,6 +98,9 @@ export function openStore(filename, config, changed = () => {}) {
     CREATE TABLE IF NOT EXISTS devices(
       id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
       mapping TEXT NOT NULL, tokenHash BLOB NOT NULL, lastSeen INTEGER);
+    CREATE TABLE IF NOT EXISTS device_sims(
+      deviceId TEXT NOT NULL REFERENCES devices(id), sim TEXT NOT NULL, phone TEXT NOT NULL,
+      PRIMARY KEY(deviceId,sim));
     CREATE TABLE IF NOT EXISTS messages(
       id INTEGER PRIMARY KEY AUTOINCREMENT, deviceId TEXT NOT NULL REFERENCES devices(id),
       sim TEXT NOT NULL, sender TEXT NOT NULL, content TEXT NOT NULL, receivedAt INTEGER NOT NULL,
@@ -123,6 +148,10 @@ export function openStore(filename, config, changed = () => {}) {
     const row = one('SELECT id,name,enabled,mapping FROM devices WHERE id=?', id)
     return row && { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping) }
   }
+  function simSettings(id) {
+    const sims = all('SELECT sim,phone FROM device_sims WHERE deviceId=? ORDER BY rowid', id)
+    return { sims, simRevision: hash(JSON.stringify(sims)).toString('hex') }
+  }
   function device(action, id, input) {
     check(validId(id), '设备 ID 只能使用 1–48 位英文、数字、下划线或短横线')
     const old = getDevice(id)
@@ -134,11 +163,26 @@ export function openStore(filename, config, changed = () => {}) {
       const { name, enabled = true, mapping = {} } = { ...old, ...input }
       check(text(name, 64) && typeof enabled === 'boolean', '设备名称或状态无效')
       const params = [name.trim(), Number(enabled), JSON.stringify(validateMapping(mapping)), id]
-      if (old) run('UPDATE devices SET name=?,enabled=?,mapping=? WHERE id=?', ...params)
-      else run('INSERT INTO devices(name,enabled,mapping,id,tokenHash) VALUES(?,?,?,?,?)', ...params, hash(token))
+      const sims = input.sims === undefined ? null : validateSims(input.sims)
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (old && sims && input.simRevision !== undefined) {
+          check(input.simRevision === simSettings(id).simRevision, 'SIM 卡设置已变更，请刷新后重新编辑', 409)
+        }
+        if (old) run('UPDATE devices SET name=?,enabled=?,mapping=? WHERE id=?', ...params)
+        else run('INSERT INTO devices(name,enabled,mapping,id,tokenHash) VALUES(?,?,?,?,?)', ...params, hash(token))
+        if (sims) {
+          run('DELETE FROM device_sims WHERE deviceId=?', id)
+          for (const { sim, phone } of sims) run('INSERT INTO device_sims(deviceId,sim,phone) VALUES(?,?,?)', id, sim, phone)
+        }
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
     }
     changed()
-    return action === 'update' ? getDevice(id) : { id, token }
+    return action === 'update' ? { ...getDevice(id), ...simSettings(id) } : { id, token }
   }
   function accept(deviceId, token, { sim = 'sim1', sender, content, receivedAt = Date.now(), externalId = '' }) {
     const dev = one('SELECT enabled,tokenHash FROM devices WHERE id=?', deviceId)
@@ -225,7 +269,7 @@ export function openStore(filename, config, changed = () => {}) {
     return all(`SELECT d.id,d.name,d.enabled,d.lastSeen,d.mapping,count(m.id) count
       FROM devices d LEFT JOIN messages m ON d.id=m.deviceId GROUP BY d.id ORDER BY d.id`).map(row => ai
       ? { id: mcpOriginal ? row.id : safeLabel(row.id), name: mcpOriginal ? row.name : safeLabel(row.name), enabled: !!row.enabled, count: row.count, lastSeen: row.lastSeen }
-      : { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping) })
+      : { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping), ...simSettings(row.id) })
   }
   function cards(f, ai = false) {
     // Pick each metric independently: a later data-only notice must not erase the balance.
@@ -240,7 +284,15 @@ export function openStore(filename, config, changed = () => {}) {
     return ai ? rows.map(r => ({ ...r, deviceId: safeLabel(r.deviceId), sim: safeLabel(r.sim) })) : rows
   }
   function summary() {
-    return { ...stats({}), devices: devices(), cards: cards({}), settings, rules, mcpOriginal, notify: notifier.status(),
+    const inventory = devices(), visible = cards({})
+    const seen = new Set(visible.map(c => `${c.deviceId}:${c.sim}`))
+    for (const { id, sims } of inventory) {
+      for (const { sim } of sims) {
+        if (!seen.has(`${id}:${sim}`)) visible.push({ deviceId: id, sim, count: 0, lastSeen: null,
+          balance: null, balanceAt: null, dataMB: null, dataAt: null })
+      }
+    }
+    return { ...stats({}), devices: inventory, cards: visible, settings, rules, mcpOriginal, notify: notifier.status(),
       recentParcels: list({ category: 'parcel', limit: 6 }).items }
   }
   function query(tool, f) {

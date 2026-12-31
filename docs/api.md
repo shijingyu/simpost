@@ -16,9 +16,10 @@
 | `DELETE /api/messages/:id` | 不可撤销。不会删除已生成的备份、导出和外部会话副本。 |
 | `POST /api/read-all` | `{"filters":{"category":"telecom"}}`，作用于所有匹配分页；空对象 `{"filters":{}}` 表示全部。 |
 | `GET /api/export.csv`、`GET /api/export.xlsx` | 导出当前筛选全部分页，含原文。优先 XLSX（所有单元格按文本写入）；CSV 对常见公式前缀加单引号，导入时仍请关闭公式执行。 |
-| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要、偏好和通知队列；不含管理员口令、TLS 私钥或微信令牌。 |
-| `POST /api/devices` | `{"id":"lte1","name":"网关一","mapping":{}}` → `{id,token}`。设备 ID 创建后不可变。 |
-| `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`；新映射整体替换旧映射。禁用后保留历史。 |
+| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要、登记的手机号、偏好和通知队列；不含管理员口令、TLS 私钥或微信令牌。 |
+| `POST /api/devices` | `{"id":"lte1","name":"网关一","sims":[{"sim":"sim1","phone":"13800000001"},{"sim":"sim2","phone":"13800000002"}]}` → `{id,token}`。设备 ID 创建后不可变，可省略 `sims`。 |
+| `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`、`sims`；映射和 SIM 列表分别整体替换，未提供的字段不变。禁用后保留历史。 |
+| `PUT /api/devices/:id/sims` | `{sims,simRevision}`：只替换这台设备的 SIM 列表，`[]` 清空登记。建议提交 `summary.devices` 中对应的 `simRevision`，版本不符返回 409。 |
 | `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效。无法找回遗失的密钥。 |
 | `PUT /api/settings` | 替换[完整通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
 | `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
@@ -28,6 +29,8 @@
 短信字段：`id, deviceId, sim, sender, content, receivedAt, category, balance, dataMB, pickupCode, courier, risk, isRead, starred`。时间为 Unix 毫秒；`isRead` 与 `starred` 在响应中是 0 或 1。未提取的字段为 `null`。每个卡片的 `balanceAt` 和 `dataAt` 可能不同，不能用 `lastSeen` 代替它们。不要将 Web 登录口令或管理 Cookie 发给模型、4G 模块、其他 HTTP 服务或公开脚本。
 
 第三方 AI 客户端请使用 [MCP](mcp.md)，不是此管理 API。`sms_balance` 在筛选范围内按设备和 SIM 返回每项最新值；如果要看每次通知，改用 `sms_list` 且 `category=telecom`。`sms_search` 按服务端的原文或脱敏设置搜索。请使用 `sms_devices` 返回值过滤。
+
+每台设备最多登记 32 张卡，`sim` 为 1–64 字符的卡槽标识，区分大小写，必须和上报值一致。`phone` 可留空，支持 11 位大陆手机号（可带 `+86`）及带 `+` 的国际号码；同一设备的卡槽和非空号码不可重复。`summary.devices[].sims` 是当前登记，`summary.cards` 还包含有历史短信的卡槽。修改登记不改写历史、不影响未登记卡槽收件，也不自动更新发送线路。登记的号码不追加到 MCP 查询或短信导出中。
 
 ## 接收设置
 
@@ -57,11 +60,12 @@
 
 - `GET summary`（返回 `demo: true`）、`GET messages`、`GET messages/:id`、`GET export.csv`、`GET export.xlsx`，筛选方式同正式收件箱。
 - `PATCH messages/:id`、`DELETE messages/:id`、`POST read-all`、`PUT rules` 只操作内存样例。
+- `PUT devices/:id/sims` 只更改演示设备的卡槽和虚构手机号。
 - 上述 `receive` 系列接口均可在演示前缀使用，只操作内存中的演示设置和映射，MQTT 测试只校验参数并返回 `simulated: true`。
 - `GET send`、`PUT send` 和 `POST send/preview` 使用独立演示线路，不会启用正式发送或访问网关。
 - `POST /api/demo/reset`，JSON 请求体 `{}`，恢复 [48 条样例](../examples/sms.json) 与 4 条预设规则。演示状态由整个进程共享，重启后同样恢复初始状态。
 
-演示接口不提供外部上报、设备管理写入、通知设置、备份或事件流。它不是匿名访客模式，不要为分享演示而提供管理员密码。
+演示接口不提供外部上报、创建设备、重置密钥、通知设置、备份或事件流。它不是匿名访客模式，不要为分享演示而提供管理员密码。
 
 ## 自定义提取规则
 

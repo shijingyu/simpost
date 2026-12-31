@@ -149,6 +149,10 @@ export function mountSend(ui) {
       placeholder, autocomplete: 'off', spellcheck: 'false', required: true, ...attrs});
     const name = textField('name', 48, '如客厅网关'), slot = textField('slot', 32, 'SIM1 或 1');
     const from = textField('from', 14, example.from, {type: 'tel', pattern: '(?:\\+86)?1[3-9][0-9]{9}'});
+    const numbers = ui.summary.devices.flatMap(d => d.sims.filter(s => /^1[3-9]\d{9}$/.test(s.phone))
+      .map(s => el('option', {value: s.phone}, `${d.name} · ${s.sim}`)));
+    const choices = numbers.length ? el('datalist', {id: 'sim-numbers'}, numbers) : null;
+    if (choices) from.setAttribute('list', 'sim-numbers');
     const url = textField('url', 2048, endpoint, {type: 'url'});
     const auth = select('auth', authModes, route.auth), success = select('success', successModes, route.success);
     const key = input('key', {type: 'password', autocomplete: 'new-password', maxlength: 512});
@@ -180,7 +184,7 @@ export function mountSend(ui) {
     const fields = el('fieldset', {class: 'sd-fields'}, panelHead(original ? '编辑线路' : '添加线路', original ? null : sample),
       el('label', {class: 'switch-row'}, el('h3', {}, '启用此线路'), active), div('inset',
         field('线路名称', name), div('form-grid sd-pair', field('发件手机号', from), field('SIM 卡槽', slot)),
-        el('small', {}, '使用 11 位中国大陆手机号，可带 +86。卡槽需与网关一致。'),
+        choices, el('small', {}, choices ? '可选择已登记的手机号。请按网关要求单独核对发送卡槽，登记信息不会自动更新线路。' : '使用 11 位中国大陆手机号，可带 +86。卡槽需与网关一致。'),
         field('网关地址 · POST', url, '仅支持局域网 IPv4，优先使用 HTTPS。不要包含账号、查询参数或密钥。'),
         div('form-grid', field('鉴权方式', auth), field('成功条件', success)), keyBox,
         field('请求模板 · JSON', template, '必须包含 {{to}} 和 {{text}}，可选 {{from}}、{{slot}} 和 {{requestId}}。仅在字符串值中使用占位符，切勿填写密钥。'),

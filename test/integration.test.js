@@ -63,6 +63,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   }
   assert.equal((await api('/api/summary')).status, 401)
   assert.equal((await api('/api/demo/summary')).status, 401)
+  assert.equal((await api('/api/devices/lan/sims', 'PUT', { sims: [] })).status, 401)
   assert.equal((await api('/api/rules', 'PUT', { rules: [] })).status, 401)
   assert.equal((await api('/api/login', 'POST', { password }, { Origin: 'https://bad.invalid' })).status, 403)
   assert.equal((await api('/api/login', 'POST', { password }, { Host: 'bad.invalid' })).status, 403)
@@ -78,9 +79,13 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   assert.equal((await api('/api/rules', 'PUT', { rules: [{ ...rules[0], pattern: '(' }] })).status, 400)
   assert.equal((await api('/api/rules', 'PUT', { rules: Array(13).fill(rules[0]) })).status, 400)
   assert.deepEqual((await api('/api/rules', 'PUT', { rules })).json(), { rules })
-  const created = await api('/api/devices', 'POST', { id: 'lan', name: '测试模块', mapping: {} })
+  const sims = [{ sim: '卡一', phone: '13800000001' }, { sim: '卡二', phone: '13800000002' }]
+  const created = await api('/api/devices', 'POST', { id: 'lan', name: '测试模块', mapping: {}, sims })
   const { token } = created.json()
   assert.ok(token)
+  const before = (await api('/api/summary')).json()
+  assert.deepEqual(before.devices[0].sims, sims)
+  assert.deepEqual(before.cards.map(c => [c.sim, c.count, c.balance]), [['卡一', 0, null], ['卡二', 0, null]])
   const push = (data, key = token, plain = false) => api('/api/webhook/sms/lan', 'POST', data, { 'X-Device-Key': key }, plain)
   const sms = { sender: '10086', sim_name: '卡一', content: '您当前话费余额为21.38元，剩余流量1GB', external_id: 'm1', received_at: '2025-07-31 23:59:59' }
   assert.equal((await push(sms, 'bad')).status, 401)
@@ -106,6 +111,15 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   assert.equal(summary.mcpOriginal, false)
   assert.equal(summary.cards.length, 3)
   assert.ok(!JSON.stringify(summary).includes(token))
+  const simRevision = summary.devices[0].simRevision
+  const updated = [...sims, { sim: 'sim1', phone: '13800000003' }]
+  const attached = await api('/api/devices/lan/sims', 'PUT', { sims: updated, simRevision, enabled: false })
+  assert.equal(attached.status, 200)
+  assert.equal(attached.json().enabled, true)
+  assert.deepEqual(attached.json().sims, updated)
+  assert.equal((await api('/api/devices/lan/sims', 'PUT', { sims: [], simRevision })).status, 409)
+  assert.equal((await api('/api/summary')).json().cards.length, 3)
+  assert.doesNotMatch((await api('/api/export.csv')).buf.toString(), /1380000000[123]/)
   assert.equal((await api('/api/messages?from=2025-07-31&to=2025-07-31')).json().total, 2)
   assert.equal((await api('/api/messages?q=045908')).json().total, 1)
   const card = summary.cards.find(r => r.sim === '卡一')
@@ -116,7 +130,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   const call = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args })
     assert.ok(!result.isError, result.content[0].text)
-    assert.doesNotMatch(result.content[0].text, /(?<!\d)(045908|13800000000|3871)(?!\d)|pickupCode|tokenHash/)
+    assert.doesNotMatch(result.content[0].text, /(?<!\d)(045908|1380000000[0-3]|3871)(?!\d)|pickupCode|tokenHash|simRevision/)
     return JSON.parse(result.content[0].text)
   }
   assert.equal((await call('sms_list')).total, 6)
@@ -141,6 +155,10 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   assert.equal((await api('/api/demo/backup')).status, 404)
   assert.equal((await api('/api/demo/settings', 'PUT', {enabled: true})).status, 404)
   assert.equal((await api('/api/demo/devices', 'POST', {id:'no'})).status, 404)
+  assert.equal((await api('/api/demo/devices/lan/sims', 'PUT', { sims: [] })).status, 404)
+  assert.equal((await api('/api/demo/devices/demo-lte/sims', 'PUT', { sims: [] })).status, 200)
+  assert.deepEqual((await api('/api/demo/summary')).json().devices[0].sims, [])
+  assert.deepEqual((await api('/api/summary')).json().devices[0].sims, updated)
   assert.equal((await api('/api/demo/messages?offset=30')).json().items.length, 18)
   assert.equal((await api('/api/demo/messages?q=006712')).json().total, 1)
   assert.doesNotMatch((await api('/api/demo/export.csv')).buf.toString(), /045908|13800000000/)
@@ -156,6 +174,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   assert.equal(reset.total, 48)
   assert.equal(reset.unread, preview.unread)
   assert.deepEqual(reset.rules, preview.rules)
+  assert.deepEqual(reset.devices[0].sims, preview.devices[0].sims)
   assert.equal((await api('/api/messages/' + first.id, 'PATCH', { starred: true })).status, 200)
   assert.equal((await api('/api/read-all', 'POST', { filters: { category: 'telecom' } })).json().changes, 3)
   assert.equal((await call('sms_unread')).total, 3)
@@ -166,6 +185,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   writeFileSync(snapshot, (await api('/api/backup')).buf)
   const copy = new DatabaseSync(snapshot, { readOnly: true })
   assert.equal(copy.prepare('SELECT count(*) n FROM messages').get().n, 6)
+  assert.equal(copy.prepare('SELECT count(*) n FROM device_sims').get().n, 3)
   copy.close()
   assert.equal((await api('/api/messages/' + first.id, 'DELETE')).status, 200)
   const rotated = (await api('/api/devices/lan/rotate', 'POST', {})).json().token
@@ -181,7 +201,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   const original = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args })
     assert.ok(!result.isError)
-    assert.doesNotMatch(result.content[0].text, /tokenHash|mapping|externalId|fingerprint/)
+    assert.doesNotMatch(result.content[0].text, /tokenHash|mapping|externalId|fingerprint|1380000000[123]|simRevision/)
     return JSON.parse(result.content[0].text)
   }
   assert.equal((await original('sms_read', { id: otpId })).content, otp.content)
@@ -192,6 +212,7 @@ test('真实 HTTPS / SSE → SQLite → Unix socket → MCP stdio；多卡、脱
   cookie = (await api('/api/login', 'POST', { password })).headers['set-cookie'][0].split(';')[0]
   const reopened = (await api('/api/summary')).json()
   assert.equal(reopened.mcpOriginal, true)
+  assert.deepEqual(reopened.devices[0].sims, updated)
   assert.deepEqual(reopened.rules, rules)
   assert.equal((await api('/api/rules', 'PUT', { rules: [] })).status, 200)
   assert.deepEqual((await api('/api/summary')).json().rules, [])

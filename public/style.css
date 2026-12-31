@@ -242,7 +242,22 @@ input[readonly] { color: var(--muted); background: var(--paper); }
 .stat { display: grid; gap: 3px; font-size: 13px; }
 .stat strong { font-size: 21px; font-weight: 650; overflow-wrap: anywhere; }
 .device-stats { display: grid; grid-template-columns: auto 1fr; justify-items: end; align-items: center; gap: 4px 12px; font-size: 13px; }
-.sim-list, .device-actions, .pickup { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sim-list, .sim-rows, .sim-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sim-list { font-size: 13px; gap: 7px; }
+.sim-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 9px; text-align: left; padding: 10px 12px; background: var(--paper); border-radius: 12px; }
+.sim-item:hover { background: var(--mint); }
+.sim-info { overflow-wrap: anywhere; }
+.sim-info small { font-size: 13px; letter-spacing: .025em; }
+.sim-editor { border-block: 1px solid var(--line); padding: 10px 0 14px; }
+.sim-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) auto; gap: 8px; align-items: end; }
+.sim-row .icon-btn { margin-bottom: 4px; }
+.sim-rows:empty { display: none; }
+.sim-detected, .device-actions, .pickup { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.sim-detected .chip { overflow-wrap: anywhere; }
+@media (max-width: 370px) {
+  .sim-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .sim-row .field:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+}
 .device-actions { justify-content: space-between; margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; }
 .parcel-row, .parcel-main { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; }
 .parcel-row { justify-content: space-between; padding: 16px 24px; }
@@ -405,6 +420,7 @@ details p { margin: 6px 0 14px; font-size: 13px; }
   .message time { grid-area: time; }
   .snippet { grid-area: snippet; font-size: 14px; gap: 7px; }
   .origin { grid-area: origin; font-size: 12px; }
+  .origin small { display: inline; margin-left: 8px; }
   .message .icon-btn { align-self: start; margin-top: 7px; }
   .pagination { font-size: 12px; padding: 12px; gap: 4px; }
   .pagination .actions { gap: 5px; }
