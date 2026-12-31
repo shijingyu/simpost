@@ -4,12 +4,12 @@ const categories = {telecom: '运营商', parcel: '快递', otp: '验证码', ba
 const outcomes = {ok: '已接收', duplicate: '已去重', error: '失败'};
 const example = {sender: '10086', content: '话费余额为32.80元，剩余流量15.6GB。', sim: 'sim1'};
 
-// Generate data, never executable templates. Only synthetic values go into examples.
-function sample(format, mapping) {
+// Sample bodies and parsing previews never receive a real credential.
+function sample(format, mapping, sim = example.sim) {
   if (format === 'text') return example.content;
   const data = Object.create(null);
   const json = format === 'json' || format === 'mqtt';
-  const values = format === 'mqtt' ? {token: 'DEVICE_KEY', ...example} : example;
+  const values = format === 'mqtt' ? {token: 'DEVICE_KEY', ...example} : {...example, sim};
   for (const [name, value] of Object.entries(values)) {
     const path = (mapping[name] || name).split('.');
     if (!json && path.length > 1) return null;
@@ -24,6 +24,93 @@ function sample(format, mapping) {
     target[leaf] = value;
   }
   return json ? JSON.stringify(data, null, 2) : new URLSearchParams(data).toString();
+}
+
+export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly = false} = {}) {
+  const {el, div, span, icon, btn, input, api, copyButton, demoMode} = ui;
+  const {id} = device;
+  const mock = demoMode || sampleOnly;
+  const notice = text => div('warning', icon('risk'), span('', text));
+  const select = (name, choices, label) => el('select', {name, 'aria-label': label},
+    choices.map(([value, text]) => el('option', {value}, text)));
+  const protocol = select('protocol', [['https', 'HTTPS'], ['http', 'HTTP']], '示例协议');
+  const method = select('method', Object.entries(formats).filter(([key]) => key !== 'mqtt'), '示例格式');
+  const slots = select('exampleSlot', (device.sims || []).map(s => [s.sim, s.sim]), '示例卡槽');
+  const blocks = div('webhook-blocks'), keyState = div('webhook-key');
+  const root = div('webhook-guide', div('form-grid', protocol, method),
+    slots.length > 1 ? ui.field('示例卡槽', slots) : null, keyState, blocks);
+  const code = (label, value) => {
+    const copy = copyButton(value);
+    copy.setAttribute('aria-label', `复制${label}`);
+    return div('rc-code', div('split', span('label', label), copy), el('code', {}, value));
+  };
+  function draw() {
+    const r = settings(), secure = protocol.value === 'https', format = method.value;
+    const port = secure ? r.httpsPort : r.httpPort;
+    const address = `${protocol.value}://${demoMode ? '192.168.1.20' : location.hostname}:${port || 'PORT'}/api/webhook/sms/${encodeURIComponent(id)}`;
+    const mapping = device.mapping || {}, sim = slots.value || example.sim;
+    const data = sample(format, mapping, sim);
+    const contentType = {json: 'application/json', form: 'application/x-www-form-urlencoded', text: 'text/plain'};
+    const parts = [];
+    if (!(secure ? r.httpsEnabled : r.httpEnabled) || !(format === 'get' ? r.allowGet : r.allowPost)) {
+      parts.push(notice('该协议或请求方式尚未开启，以下仅为示例。'));
+    } else if (!secure) parts.push(notice('HTTP 会明文传输密钥和短信，请优先使用 HTTPS。'));
+    if (data === null || (format === 'text' && ((mapping.content && mapping.content !== 'content') ||
+      mapping.sender?.includes('.') || mapping.sim?.includes('.')))) {
+      parts.push(notice('此格式无法表示当前字段映射，请改用 JSON 或调整映射。'));
+    } else {
+      const query = format === 'get' ? data : format === 'text' ?
+        new URLSearchParams([[mapping.sender || 'sender', example.sender], [mapping.sim || 'sim', sim]]).toString() : '';
+      parts.push(code(format === 'get' ? 'GET 地址' : 'POST 地址', query ? `${address}?${query}` : address));
+      if (token) parts.push(code('请求头', `X-Device-Key: ${token}${format === 'get' ? '' : `\nContent-Type: ${contentType[format]}`}`));
+      if (format !== 'get') parts.push(code('请求体', data));
+    }
+    parts.push(div('split', el('small', {}, '将示例值换成转发器变量。密钥仅放在请求头，请勿分享截图。'),
+      trySample ? btn('试试解析', 'arrow', () => trySample(format, sim), 'link') : null));
+    blocks.replaceChildren(...parts);
+  }
+  function defaults() {
+    const r = settings();
+    protocol.value = !r.httpsEnabled && r.httpEnabled ? 'http' : 'https';
+    method.value = !r.allowPost && r.allowGet ? 'get' : 'json';
+    draw();
+  }
+  function showKey() {
+    keyState.replaceChildren(...(mock ? [el('small', {}, '演示密钥，仅用于查看示例，不能上报短信。')] : []),
+      code('设备密钥 · DEVICE_KEY', token));
+    draw();
+  }
+  async function loadKey() {
+    keyState.replaceChildren(el('small', {}, '正在读取设备密钥…'));
+    try {
+      const result = await api(`devices/${encodeURIComponent(id)}/webhook-key`, 'POST', {});
+      if (!root.isConnected) return;
+      token = result.token;
+      if (token) return showKey();
+      const original = input('originalKey', {type: 'password', autocomplete: 'new-password', maxlength: 256, placeholder: '粘贴原设备密钥', 'aria-label': '原设备密钥'});
+      const error = el('p', {class: 'error', role: 'alert'});
+      const restore = btn('校验并保存', 'check', () => ui.run(restore, async () => {
+        const value = original.value.trim();
+        if (!value) { error.textContent = '请填写原设备密钥'; return; }
+        try {
+          const result = await api(`devices/${encodeURIComponent(id)}/webhook-key`, 'POST', {token: value});
+          if (!root.isConnected) return;
+          original.value = '';
+          token = result.token;
+          showKey();
+        } catch (e) { error.textContent = e instanceof TypeError ? '连接失败，请重试' : e.message; }
+      }), 'btn');
+      keyState.replaceChildren(notice('旧版只存校验摘要，或本机缺少可用密钥副本。补录原密钥不会影响收件；若已遗失，请在设备管理中重置并更新转发器。'),
+        div('split', original, restore), error);
+    } catch (e) {
+      if (root.isConnected) keyState.replaceChildren(notice('无法读取设备密钥，请重试。'), btn('重试', 'refresh', loadKey));
+    }
+  }
+  protocol.onchange = method.onchange = slots.onchange = draw;
+  defaults();
+  if (mock) token = `DEMO_ONLY_${id}`;
+  if (token) showKey(); else loadKey();
+  return {root, draw, defaults};
 }
 
 export function mountReceive(ui) {
@@ -123,10 +210,9 @@ export function mountReceive(ui) {
     const settings = el('fieldset', {class: 'rc-settings'}, settingsTitle, webFields, mqttFields,
       div('inset rc-footer', risk, saveError, div('settings-footer', saveState, save)));
     const form = el('form', {class: 'panel', novalidate: true}, settings);
-    const protocol = select('protocol', {https: 'HTTPS', http: 'HTTP'}, !https.checked && http.checked ? 'http' : 'https', '示例协议');
-    const method = select('method', {json: formats.json, form: formats.form, text: formats.text, get: formats.get}, !post.checked && get.checked ? 'get' : 'json', '示例格式');
     const webGuide = div('inset'), mqttGuide = div('inset');
-    const guides = div('stack', panel(panelHead('Webhook 接入示例'), div('form-grid inset', protocol, method), webGuide),
+    let guide;
+    const guides = div('stack', panel(panelHead('Webhook 接入示例'), webGuide),
       panel(panelHead('订阅状态', btn('刷新', 'refresh', e => updateStatus(e.currentTarget), 'link')), status),
       panel(panelHead('MQTT 发布示例'), mqttGuide));
     const setup = div('rc-columns', form, guides);
@@ -142,39 +228,34 @@ export function mountReceive(ui) {
       settingsTitle.firstElementChild.textContent = key === 'web' ? 'HTTP(S) 接收' : 'MQTT 连接';
       guides.children[0].hidden = key !== 'web';
       guides.children[1].hidden = guides.children[2].hidden = key !== 'mqtt';
+      if (key === 'web') {
+        if (!guide) openGuide();
+      } else {
+        guide = null;
+        webGuide.replaceChildren();
+      }
     }
 
+    function trySample(fmt, sim) {
+      previewFormat.value = fmt;
+      fillSample(sim);
+      show('preview');
+      payload.focus();
+    }
+    function openGuide() {
+      guide = webhookGuide(ui, current(), () => ({httpsEnabled: https.checked, httpEnabled: http.checked,
+        httpsPort: httpsPort(), httpPort: plainPort.valueAsNumber, allowPost: post.checked, allowGet: get.checked}),
+      {sampleOnly: !summary.devices.length, trySample});
+      webGuide.replaceChildren(guide.root);
+    }
     function drawExamples() {
+      guide?.draw();
       const {id, mapping = {}} = current();
-      const secure = protocol.value === 'https', format = method.value;
-      const number = secure ? httpsPort() : plainPort.valueAsNumber;
-      const address = `${protocol.value}://${demoMode ? '192.168.1.20' : location.hostname}:${number || 'PORT'}/api/webhook/sms/${encodeURIComponent(id)}`;
-      const data = sample(format, mapping);
-      const compatible = data !== null && !(format === 'text' && mapping.content && mapping.content !== 'content');
-      const enabled = (secure ? https : http).checked && (format === 'get' ? get : post).checked;
-      const trySample = fmt => btn('试试解析', 'arrow', () => {
-        previewFormat.value = fmt;
-        fillSample();
-        show('preview');
-        payload.focus();
-      }, 'link');
-      const contentType = {json: 'application/json', form: 'application/x-www-form-urlencoded', text: 'text/plain'};
-      const url = format === 'get' && compatible ? `${address}?${data}` : format === 'text' ? `${address}?sender=10086` : address;
-      const blocks = [];
-      if (!enabled) blocks.push(notice('该协议或请求方式尚未开启，以下仅为示例。', true));
-      if (!compatible) blocks.push(notice('此格式无法表示当前字段映射，请改用 JSON 或调整映射。', true));
-      else {
-        blocks.push(code(format === 'get' ? 'GET 地址' : 'POST 地址', url),
-          code('请求头', `X-Device-Key: DEVICE_KEY${format === 'get' ? '' : `\nContent-Type: ${contentType[format]}`}`));
-        if (format !== 'get') blocks.push(code('请求体', data));
-      }
-      webGuide.replaceChildren(...blocks, notice('将 DEVICE_KEY 换成设备密钥，只放在请求头，不要写进网址。'),
-        div('split', el('small', {}, '将示例值替换为转发器变量。'), trySample(format)));
       const message = sample('mqtt', mapping);
       mqttGuide.replaceChildren(code('发布主题', `${prefix.value.trim() || 'simpost/sms'}/${id}`),
         message ? code('消息 · JSON', message) : notice('映射路径有冲突，请先调整字段映射。', true),
         notice('将 token 对应的 DEVICE_KEY 换成设备密钥，不是 Broker 密码。'),
-        div('split', el('small', {}, 'QoS 1 · retain=false'), trySample('mqtt')));
+        div('split', el('small', {}, 'QoS 1 · retain=false'), btn('试试解析', 'arrow', () => trySample('mqtt'), 'link')));
     }
 
     function needsPassword() {
@@ -201,11 +282,9 @@ export function mountReceive(ui) {
       testResult.replaceChildren();
       if (target === clear && clear.checked) password.value = '';
       if (target !== confirm) confirm.checked = false;
-      if (target === http || target === https) protocol.value = https.checked ? 'https' : 'http';
-      if (target === get || target === post) method.value = post.checked ? 'json' : 'get';
+      if ([http, https, get, post].includes(target)) guide?.defaults();
       syncControls();
     });
-    protocol.onchange = method.onchange = drawExamples;
     function mqttData() {
       if (needsPassword()) throw new Error(passwordWarning.textContent);
       if (!mqttPort.validity.valid || !host.value.trim() || !prefix.value.trim()) throw new Error('请检查 MQTT 地址、端口和主题前缀。');
@@ -284,17 +363,17 @@ export function mountReceive(ui) {
     const saveMapping = btn('保存字段映射', 'check', () => run(saveMapping, storeMapping), 'btn primary');
     saveMapping.disabled = !summary.devices.length;
     const preview = div('rc-columns',
-      panel(panelHead('解析测试', btn('填入示例', 'edit', fillSample, 'link')), div('inset', field('数据格式', previewFormat),
+      panel(panelHead('解析测试', btn('填入示例', 'edit', () => fillSample(), 'link')), div('inset', field('数据格式', previewFormat),
         field('请求数据', payload, 'GET 只填问号后的参数。无需真实密钥，解析不会写入收件箱。'),
         previewButton, result)),
       panel(panelHead('字段映射', btn('恢复默认', null, () => setMapping({}), 'link')), div('inset',
         muted('填写设备上报的字段名或路径，如 data.text、items.0.from。留空自动识别，修改后可先模拟解析。'),
         mappingGrid, el('small', {}, '密钥字段只填路径，切勿填写密钥本身。'), mappingError,
         div('settings-footer', el('small', {}, summary.devices.length ? '仅应用于所选设备' : '添加设备后可保存'), saveMapping))));
-    function fillSample() {
+    function fillSample(sim) {
       const fmt = previewFormat.value;
       payloads.delete(`${device.value}:${fmt}`);
-      payload.value = sample(fmt, readMapping()) ?? sample(fmt, {});
+      payload.value = sample(fmt, readMapping(), sim) ?? sample(fmt, {}, sim);
       result.replaceChildren();
     }
     function loadPayload() {
@@ -313,6 +392,7 @@ export function mountReceive(ui) {
       result.replaceChildren();
     };
     device.onchange = () => {
+      if (guide) openGuide();
       setMapping(drafts.get(device.value) || current().mapping);
       loadPayload();
       drawExamples();

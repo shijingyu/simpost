@@ -1,5 +1,5 @@
 import { builtins } from './fields.js';
-import { mountReceive } from './receive.js';
+import { mountReceive, webhookGuide } from './receive.js';
 import { mountSend } from './send.js';
 
 // Everything displayed from the server is a text node or a form value, never HTML.
@@ -634,24 +634,14 @@ function overview() {
       parcels.length ? parcels : empty('parcel', '暂无快递短信', '识别到快递短信后，可在这里查看取件码。')));
 }
 
-const endpoint = (id, secure) => {
-  const port = secure ? summary.reception.httpsPort : summary.reception.httpPort;
-  return `http${secure ? 's' : ''}://${location.hostname}:${port}/api/webhook/sms/${encodeURIComponent(id)}`;
-};
-const codeBox = text => div('code', el('code', {}, text), copyButton(text));
-function deviceInstructions(id, token) {
-  const sections = [];
-  if (token) sections.push(div('warning', icon('shield', 20), '密钥仅在本次显示。请立即复制到设备的安全配置中，关闭后无法再查看。'),
-    el('h3', {}, '设备密钥 · X-Device-Key'), codeBox(token));
-  const r = summary.reception;
-  if (r.httpsEnabled) sections.push(el('h3', {}, 'HTTPS 接收地址'), codeBox(endpoint(id, true)));
-  if (r.httpEnabled) sections.push(el('h3', {}, 'HTTP 接收地址 · 明文传输'), codeBox(endpoint(id, false)));
-  if (r.httpsEnabled || r.httpEnabled) sections.push(muted(`${r.allowPost ? '建议使用 POST 与 JSON 格式' : '仅启用 GET，短信内容会出现在网址中'}。将密钥放入 X-Device-Key 请求头，不要拼接到网址中。`));
-  else sections.push(muted('HTTP 和 HTTPS 接收均已关闭。'));
-  sections.push(muted('如需查看 MQTT 主题、请求示例或测试字段映射，请打开“接收设置”。'),
-    div('help', el('b', {}, '默认字段'),
-      muted('sender 为发件人，content 为短信正文。可选填 receivedAt（接收时间）和 externalId（消息标识）。'),
-      muted('同一设备多张卡共用此地址和密钥。每条短信通过 sim 传入卡名，未提供时默认为 sim1。')));
+function deviceInstructions(device, token) {
+  const guide = webhookGuide({el, div, span, icon, btn, field, input, api, run, copyButton, demoMode},
+    device, () => summary.reception, {token});
+  const sections = [div('identity', span('tile', icon('devices')), div('', el('h3', {}, device.name), el('small', {}, device.id))),
+    el('h3', {}, 'Webhook 接入示例'), guide.root,
+    el('details', {}, el('summary', {}, '字段与多卡说明'),
+      muted('默认 sender 为发件人，content 为短信正文，receivedAt 为接收时间，externalId 为消息标识。'),
+      muted('同一设备共用密钥，通过 sim 区分卡槽，默认 sim1。可在接收设置中测试解析或查看 MQTT 主题。'))];
   modal(token ? '保存设备密钥' : '接入说明', sections, [btn(token ? '已保存密钥' : '完成', 'check', closeDialog, 'btn primary')]);
 }
 function simEditor(device) {
@@ -729,7 +719,7 @@ function deviceDialog(existing) {
         closeDialog(); toast('设备已更新');
       } else {
         const result = await api('devices', 'POST', {...payload, id: data.get('id')});
-        deviceInstructions(result.id, result.token);
+        deviceInstructions({...payload, id: result.id}, result.token);
       }
       refresh();
     });
@@ -738,7 +728,7 @@ function rotate(d) {
   modal('重置设备密钥？', muted(`“${d.name}”的旧密钥会立即失效。你需要使用新密钥重新配置转发工具。`),
     [cancel(), submit('重置密钥', 'danger')], async () => {
       const result = await api(`devices/${encodeURIComponent(d.id)}/rotate`, 'POST', {});
-      deviceInstructions(result.id, result.token);
+      deviceInstructions(d, result.token);
     });
 }
 function toggleDevice(d) {
@@ -764,9 +754,10 @@ function devicesPage() {
             span('tile sim', icon('sim')), span('sim-info', el('b', {}, c.sim), el('small', {}, config ? config.phone || '未填手机号' : '自动识别 · 未登记')),
             span('muted', c.count ? `${count(c.count)} 条` : '暂无短信'), icon('right', 16));
         }) : muted('可先添加 SIM 卡，也可以等待设备上报。')),
-      demoMode ? muted('演示设备 · 不接收外部上报') : div('device-actions', btn('接入说明', null, () => deviceInstructions(d.id), 'link'),
-        btn('编辑', null, () => deviceDialog(d), 'link'), btn('重置密钥', null, () => rotate(d), 'link'),
-        btn(d.enabled ? '禁用' : '启用', null, () => toggleDevice(d), d.enabled ? 'link red' : 'link')));
+      div('device-actions', btn('接入说明', null, () => deviceInstructions(d), 'link'),
+        demoMode ? muted('演示设备 · 不接收外部上报') : [btn('编辑', null, () => deviceDialog(d), 'link'),
+          btn('重置密钥', null, () => rotate(d), 'link'),
+          btn(d.enabled ? '禁用' : '启用', null, () => toggleDevice(d), d.enabled ? 'link red' : 'link')]));
   });
   $('view').replaceChildren(div('help', icon('sim', 20), '同一设备的多张卡共用接收地址和密钥。点「管理 SIM 卡」添加卡槽和手机号，点卡片查看该卡的短信。'),
     devices.length ? div('card-grid', devices) : panel(empty('devices', '接入第一台设备', '创建专属的接收地址和密钥，再将它们填入设备的短信转发工具。', add())));

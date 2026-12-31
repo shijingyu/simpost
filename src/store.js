@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { classify, redact, maskSender } from './classify.js'
 import { createNotifier, defaults, validateSettings } from './notify.js'
 import { validateMapping } from './ingest.js'
+import { deviceKeys } from './device-keys.js'
 
 export function check(condition, message = '请求参数无效', status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status })
@@ -93,6 +94,7 @@ export function openStore(filename, config, changed = () => {}) {
   // The MCP caller cannot switch the server's disclosure policy via tool arguments.
   const mcpOriginal = config.mcpOriginal === true
   const db = new DatabaseSync(filename)
+  const keys = deviceKeys(filename)
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;
     PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS devices(
@@ -120,6 +122,9 @@ export function openStore(filename, config, changed = () => {}) {
   const one = (sql, ...args) => db.prepare(sql).get(...args)
   const all = (sql, ...args) => db.prepare(sql).all(...args)
   const run = (sql, ...args) => db.prepare(sql).run(...args)
+  if (!all('PRAGMA table_info(devices)').some(col => col.name === 'sealedToken')) {
+    db.exec('ALTER TABLE devices ADD COLUMN sealedToken BLOB')
+  }
   const notifier = createNotifier({ db, config: config.wechat, timezone: config.timezone })
   let rules = JSON.parse(one('SELECT rules FROM extraction')?.rules || '[]')
   function saveRules(input) {
@@ -152,13 +157,26 @@ export function openStore(filename, config, changed = () => {}) {
     const sims = all('SELECT sim,phone FROM device_sims WHERE deviceId=? ORDER BY rowid', id)
     return { sims, simRevision: hash(JSON.stringify(sims)).toString('hex') }
   }
+  // Only called by the authenticated HTTPS administration route. Never add to summaries or MCP.
+  function webhookKey(id, supplied) {
+    const row = one('SELECT tokenHash,sealedToken FROM devices WHERE id=?', id)
+    check(row, '设备不存在', 404)
+    if (supplied !== undefined) {
+      check(text(supplied, 256) && timingSafeEqual(hash(supplied), row.tokenHash), '原设备密钥不匹配，未做更改')
+      const saved = run('UPDATE devices SET sealedToken=? WHERE id=? AND tokenHash=?', keys.seal(id, supplied), id, row.tokenHash)
+      check(saved.changes, '设备密钥已更改，请重新打开接入说明', 409)
+      return { token: supplied }
+    }
+    const token = keys.reveal(id, row.sealedToken)
+    return { token: token && timingSafeEqual(hash(token), row.tokenHash) ? token : null }
+  }
   function device(action, id, input) {
     check(validId(id), '设备 ID 只能使用 1–48 位英文、数字、下划线或短横线')
     const old = getDevice(id)
     if (action === 'create') check(!old, '设备 ID 已存在', 409)
     else check(old, '设备不存在', 404)
     const token = randomBytes(32).toString('base64url')
-    if (action === 'rotate') run('UPDATE devices SET tokenHash=? WHERE id=?', hash(token), id)
+    if (action === 'rotate') run('UPDATE devices SET tokenHash=?,sealedToken=? WHERE id=?', hash(token), keys.seal(id, token), id)
     else {
       const { name, enabled = true, mapping = {} } = { ...old, ...input }
       check(text(name, 64) && typeof enabled === 'boolean', '设备名称或状态无效')
@@ -170,7 +188,7 @@ export function openStore(filename, config, changed = () => {}) {
           check(input.simRevision === simSettings(id).simRevision, 'SIM 卡设置已变更，请刷新后重新编辑', 409)
         }
         if (old) run('UPDATE devices SET name=?,enabled=?,mapping=? WHERE id=?', ...params)
-        else run('INSERT INTO devices(name,enabled,mapping,id,tokenHash) VALUES(?,?,?,?,?)', ...params, hash(token))
+        else run('INSERT INTO devices(name,enabled,mapping,id,tokenHash,sealedToken) VALUES(?,?,?,?,?,?)', ...params, hash(token), keys.seal(id, token))
         if (sims) {
           run('DELETE FROM device_sims WHERE deviceId=?', id)
           for (const { sim, phone } of sims) run('INSERT INTO device_sims(deviceId,sim,phone) VALUES(?,?,?)', id, sim, phone)
@@ -315,6 +333,6 @@ export function openStore(filename, config, changed = () => {}) {
       default: check(false, '不存在该查询', 404)
     }
   }
-  return { db, device, getDevice, accept, list, summary, query, getMessage, editMessage, readAll, saveSettings, saveRules, exportRows, notifyStatus: notifier.status,
+  return { db, device, getDevice, webhookKey, accept, list, summary, query, getMessage, editMessage, readAll, saveSettings, saveRules, exportRows, notifyStatus: notifier.status,
     tick: () => notifier.tick(settings), async close() { await notifier.close(); db.close() } }
 }

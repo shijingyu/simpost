@@ -266,6 +266,11 @@ export async function start(config, dir = dataDir, file = null) {
       if (method === 'PUT' && path === '/api/settings') return store.saveSettings(data)
       if (method === 'PUT' && path === '/api/rules') return inbox.saveRules(data.rules)
       if (method === 'POST' && path === '/api/read-all') return inbox.readAll(data.filters)
+      const keyRequest = /^\/api\/devices\/([\w-]{1,48})\/webhook-key$/.exec(path)
+      if (!preview && keyRequest && method === 'POST') {
+        rate('webhook-key:' + ip, 90)
+        return store.webhookKey(keyRequest[1], data.token)
+      }
       const sims = /^\/api\/devices\/([\w-]+)\/sims$/.exec(path)
       if (sims && method === 'PUT') {
         check(Array.isArray(data.sims), '请提供 SIM 卡列表')

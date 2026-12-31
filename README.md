@@ -35,11 +35,11 @@
 ## 让网关或手机开始转发
 
 1. **设备管理 → 添加设备**：同一台网关或手机只建一次。点 **添加 SIM 卡**，为每张卡填写卡槽标识和本机手机号（可留空）。各卡共用设备密钥，卡槽标识必须和上报的 `sim` 完全一致，例如 `sim1`、`sim2`。已有设备点 **管理 SIM 卡**，也可以给自动识别的卡槽补填手机号。
-2. **接收设置 → HTTP(S) 与 Webhook**：选择设备，复制地址、请求头和示例。默认使用 HTTPS，建议 POST + JSON。旧模块可单独启用 HTTP 接收端口，管理页面仍只走 HTTPS。
+2. **设备管理 → 接入说明** 或 **接收设置 → HTTP(S) 与 Webhook**：选择协议、格式和卡槽，复制地址、请求头和请求体。正式设备的 `X-Device-Key` 已填入真实密钥，不要分享截图或把密钥放进网址。默认使用 HTTPS，建议 POST + JSON。旧模块可单独启用 HTTP 接收端口，管理页面仍只走 HTTPS。
 3. **解析测试与字段映射**：先用虚构请求检查发件人、正文、卡槽、分类和提取结果，再保存映射。解析测试不会入库。实际转发后，在 **接收日志** 里查看是否收到、去重或拒绝。
 4. **可选 MQTT**：填写已有 MQTT 5 Broker 的地址和主题前缀，先测试再启用。简信是订阅客户端，不安装 Broker。没有 MQTT 服务器时保持关闭即可。
 
-[一台设备管理多张 SIM 卡](docs/devices-sims.png) · [手机端填写卡槽和手机号](docs/mobile-sims.png)
+[一台设备管理多张 SIM 卡](docs/devices-sims.png) · [手机端填写卡槽和手机号](docs/mobile-sims.png) · [设备接入说明](docs/webhook-demo.png) · [Webhook 接入示例（演示密钥）](docs/webhook-receive.png)
 
 ![接收设置与按设备生成的 Webhook 示例](docs/receive.png)
 
@@ -101,7 +101,7 @@ openssl x509 -in ~/.config/simpost/server.crt -noout -fingerprint -sha256 -dates
 systemctl --user status simpost
 ```
 
-1. 访问 `https://192.168.1.20:8088/`，用刚才的密码登录。在“设备管理”里添加 `phone-a`，保存**一次性显示**的设备密钥。后台口令、设备密钥、MQTT 密码和微信令牌互不通用。
+1. 访问 `https://192.168.1.20:8088/`，用刚才的密码登录。在“设备管理”里添加 `phone-a`，从“接入说明”复制设备密钥。旧版设备可补录原密钥，校验后即可再次查看；若已遗失，需手动重置并更新转发器。后台口令、设备密钥、MQTT 密码和微信令牌互不通用。
 2. 转发器选择 `POST https://192.168.1.20:8088/api/webhook/sms/phone-a`，请求头为 `X-Device-Key: <设备密钥>` 和 `Content-Type: application/json`。首次发送如下模拟数据，检查“用量与快递”是否显示 `32.80 元` 和 `15.6 GB`。
 
    ```json
@@ -130,7 +130,8 @@ DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath
 | 位置 | 用途 |
 | --- | --- |
 | `~/.config/simpost/config.json` | 初始化生成，权限 600。含 `host`、`prefix`、`port`、`timezone`、`tls`、`auth`、`mqtt`、`wechat`、`httpIngestPort` 和可选 `reception`。网页保存接收设置立即生效；手工修改后重启。 |
-| `~/.local/state/simpost/inbox.sqlite` | 原文、设备密钥摘要、分类、微信规则和投递队列。SQLite WAL 模式。 |
+| `~/.local/state/simpost/inbox.sqlite` | 原文、设备密钥摘要及加密副本、分类、微信规则和投递队列。SQLite WAL 模式。 |
+| `~/.local/state/simpost/device-keys.secret` | 用于解密设备密钥，权限 600，不随网页备份下载。请单独安全备份；恢复时与数据库配套还原。缺失不影响原密钥收件，但需补录原密钥才能再次查看。 |
 | `~/.local/state/simpost/sessions.json` | 长期会话摘要、凭据版本与到期时间，权限 600，不在短信备份内。不要复制或恢复此文件。 |
 | `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
 | `~/.local/state/simpost/sender.sock` | 本地直发专用接口，权限 600，发送总开关默认关闭。 |

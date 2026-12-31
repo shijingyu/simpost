@@ -29,6 +29,12 @@
 .rc-footer .settings-footer { flex-wrap: wrap; }
 .rc-feedback:empty, .rc-result:empty { display: none; }
 .receive .form-grid.inset + .inset { padding-top: 0; }
+.webhook-guide, .webhook-blocks, .webhook-key { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.webhook-guide .form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 8px; }
+.webhook-guide select { text-overflow: ellipsis; }
+.webhook-guide .rc-code code { overflow-wrap: anywhere; user-select: all; }
+.webhook-key .rc-code code { background: var(--mint); color: var(--jade-dark); }
+.webhook-key .split input { min-width: 0; }
 .rc-code { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .rc-code code, .receive textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; line-height: 1.7; }
 .rc-code code { color: #224d41; background: #f4f7f3; border-radius: 11px; padding: 12px 15px; white-space: pre-wrap; word-break: break-word; }

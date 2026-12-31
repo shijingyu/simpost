@@ -7,6 +7,7 @@ data/
 *.log
 *.pem
 *.key
+device-keys.secret
 *.crt
 *.token
 config.json

@@ -16,11 +16,12 @@
 | `DELETE /api/messages/:id` | 不可撤销。不会删除已生成的备份、导出和外部会话副本。 |
 | `POST /api/read-all` | `{"filters":{"category":"telecom"}}`，作用于所有匹配分页；空对象 `{"filters":{}}` 表示全部。 |
 | `GET /api/export.csv`、`GET /api/export.xlsx` | 导出当前筛选全部分页，含原文。优先 XLSX（所有单元格按文本写入）；CSV 对常见公式前缀加单引号，导入时仍请关闭公式执行。 |
-| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要、登记的手机号、偏好和通知队列；不含管理员口令、TLS 私钥或微信令牌。 |
+| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要与设备密钥加密副本、登记的手机号、偏好和通知队列；不含密钥保护文件、管理员口令、TLS 私钥或微信令牌。 |
 | `POST /api/devices` | `{"id":"lte1","name":"网关一","sims":[{"sim":"sim1","phone":"13800000001"},{"sim":"sim2","phone":"13800000002"}]}` → `{id,token}`。设备 ID 创建后不可变，可省略 `sims`。 |
 | `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`、`sims`；映射和 SIM 列表分别整体替换，未提供的字段不变。禁用后保留历史。 |
 | `PUT /api/devices/:id/sims` | `{sims,simRevision}`：只替换这台设备的 SIM 列表，`[]` 清空登记。建议提交 `summary.devices` 中对应的 `simRevision`，版本不符返回 409。 |
-| `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效。无法找回遗失的密钥。 |
+| `POST /api/devices/:id/webhook-key` | 正式 HTTPS 管理端用 `{}` 查询单台设备的 `{token}`，没有可解密的副本时为 `null`。用 `{token:原密钥}` 校验并加密补录，错误不会更改原密钥。不用于演示、MCP 或设备上报。 |
+| `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效，并同步替换加密副本。 |
 | `PUT /api/settings` | 替换[完整通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
 | `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
 
