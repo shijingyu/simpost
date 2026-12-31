@@ -618,12 +618,14 @@ function showMessages(selection) {
 }
 function overview() {
   const cards = summary.cards.map(c => {
+    const phone = localPhone(c);
+    const title = phone ? `${c.sim} · ${phone}` : c.sim;
     function stat(label, value, formatter, timestamp, low) {
       return div('stat', span('muted', label), el('strong', {class: value != null && value <= low ? 'red' : ''},
         value == null ? '—' : formatter(value)), el('small', {}, timestamp == null ? '暂无记录' : time(timestamp, true)));
     }
     return el('section', {class: 'panel card'},
-      div('split', div('identity', span('tile sim', icon('sim', 22)), div('', el('h3', {}, simLabel(c)), el('small', {}, deviceName(c.deviceId)))),
+      div('split', div('identity', span('tile sim', icon('sim', 22)), div('', el('h3', {}, title), el('small', {}, deviceName(c.deviceId)))),
         btn(`${count(c.count)} 条短信`, null, () => showMessages({deviceId: c.deviceId, sim: c.sim}), 'link')),
       div('stat-grid', stat('话费余额', c.balance, money, c.balanceAt, summary.settings.lowBalance),
         stat('剩余流量', c.dataMB, dataSize, c.dataAt, summary.settings.lowDataMB)));
