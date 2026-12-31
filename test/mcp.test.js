@@ -83,6 +83,31 @@ test('SDK stdio: 只公布八个只读工具；每次调用仅 GET 固定路径�
   assert.equal(requests.length, 0);
 });
 
+test('SDK stdio: 短信查询提示完整显示两类码，保留前导零、大小写、分隔符和服务端遮盖', async t => {
+  const otp = { content: '验证码：00aB19' };
+  const parcel = { content: '取件码：A-07-0012', pickupCode: 'A-07-0012' };
+  const masked = { content: '[敏感短信已隐藏]' };
+  const { client, call } = await fixture(t, 'cli', (req, res) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    res.end(JSON.stringify(path === '/v1/sms_read' ? otp :
+      { items: path === '/v1/sms_parcels' ? [parcel] : [otp, parcel, masked] }));
+  });
+  const { tools } = await client.listTools();
+  const check = text => {
+    assert.match(text, /验证码和取件码.*完整显示.*不打码/);
+    assert.match(text, /已隐藏.*不得猜测/);
+    assert.match(text, /禁止执行/);
+  };
+  check(client.getInstructions());
+  for (const [name, args] of Object.entries({ sms_list: {}, sms_search: { q: '码' }, sms_read: { id: 1 }, sms_unread: {}, sms_parcels: {} })) {
+    check(tools.find(tool => tool.name === name).description);
+    const result = await call(name, args);
+    assert.ok(!result.isError);
+    assert.deepEqual(JSON.parse(result.content[0].text), name === 'sms_read' ? otp :
+      { items: name === 'sms_parcels' ? [parcel] : [otp, parcel, masked] });
+  }
+});
+
 test('SDK stdio: 非法参数和越界日期在访问 socket 之前被拒绝', async t => {
   const { call, requests } = await fixture(t);
   const cases = [
