@@ -129,6 +129,10 @@ systemctl --user status simpost
 
 DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath` 确认 Node 的绝对路径；替换 [DSH 配置片段](examples/dsh.patch.yml) 中的三个路径。备份并**追加**到目标 profile 的 `cordis.patch.yml` 列表（例如 `~/.dsh/profiles/web/cordis.patch.yml`），不要覆盖其他设置或重复追加。在没有任务运行时重启该 profile，查找 `mcp__simpost__sms_devices` 等工具。其他客户端不需要 DSH。
 
+接入后，可以在对话里问「当前会话有哪些简信 MCP 工具？只列工具，不读取短信。」默认有 **8 个只读工具**。下图还启用了可选的[短信直发](docs/send.md)，因此列出了第 9 个工具 `sms_send`。
+
+![在 DSH 对话中确认简信 MCP 已接入，查看 8 个查询工具和可选的短信发送工具](docs/mcp-tools.webp)
+
 **微信提问**走已有 Agent WeChat → 可信私聊转发器 → 启用了上述 MCP 的 AI 会话 → 原私聊。只允许本人或明确授权的个人联系人，限定账号和会话；换微信账号后重新核实绑定和权限。不要给群聊、陌生人或不可信的远程客户端开放该 profile。**主动通知**独立走本机 `wx`，不需要 AI，需另配仅 `send` 的凭据，核实收件人后在 Web 打开。详见 [微信接入与队列策略](docs/notifications.md)。
 
 ## 配置与维护
