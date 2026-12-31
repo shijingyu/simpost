@@ -15,6 +15,7 @@ import { check, integer, openStore } from './store.js'
 import { createReceiver, configWriter } from './receive.js'
 import { csv, xlsx } from './export.js'
 import { createDemo } from './demo.js'
+import { litePage } from './lite.js'
 
 const assets = new Map([['/index.html', 'text/html'], ['/style.css', 'text/css'], ['/app.js', 'text/javascript'], ['/mark.svg', 'image/svg+xml']])
 assets.set('/fields.js', 'text/javascript')
@@ -23,6 +24,8 @@ assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
 assets.set('/send.js', 'text/javascript')
 assets.set('/send.css', 'text/css')
+assets.set('/lite.css', 'text/css')
+assets.set('/lite-copy.js', 'text/javascript')
 function json(res, value, code = 200) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(value))
@@ -154,18 +157,40 @@ export async function start(config, dir = dataDir, file = null) {
       res.writeHead(200, { 'Content-Type': assets.get(asset) + '; charset=utf-8' })
       return res.end(data)
     }
-    check(!headers['sec-fetch-site'] || ['same-origin', 'none'].includes(headers['sec-fetch-site']), '拒绝跨源请求', 403)
+    function redirect(location) {
+      res.writeHead(303, { Location: location })
+      res.end()
+    }
+    // Keep the session cookie scoped to /api/. External links only get the public login form.
+    if (method === 'GET' && (path === '/lite' || path === '/lite/')) return redirect('/api/lite')
+    const local = !headers['sec-fetch-site'] || ['same-origin', 'none'].includes(headers['sec-fetch-site'])
+    const reader = method === 'GET' && path === '/api/lite'
+    check(local || reader, '拒绝跨源请求', 403)
     const sid = headers.cookie?.split(/;\s*/).find(s => s.startsWith(cookie + '='))?.slice(cookie.length + 1)
     const setCookie = (id, age) => res.setHeader('Set-Cookie', `${cookie}=${id}; HttpOnly;${httpOnly ? '' : ' Secure;'} SameSite=Strict; Path=/api/; Max-Age=${age}`)
+    if (reader || (method === 'POST' && path === '/api/lite')) {
+      let form
+      if (!reader) {
+        check(headers.origin === origin.origin, '表单来源不正确', 403)
+        form = await body(req, 32768, true)
+        if (!active(sid) || closing) return redirect('/api/lite')
+        if (form.op === 'logout') {
+          sessions.revoke(sid); setCookie('', 0); broadcast(true)
+          return redirect('/api/lite')
+        }
+        if (form.op === 'guide' || form.op === 'restore') rate('webhook-key:' + ip, 90)
+      }
+      const page = litePage(local && active(sid) ? store : null, f, form, config.host, httpOnly, receiver?.transport())
+      if (!page) return redirect('/api/lite?saved=1')
+      res.writeHead(page.status, { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'same-origin',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" })
+      return res.end(page.html)
+    }
     if (method === 'POST' && (path === '/api/login' || path === '/api/signin')) {
       const form = path === '/api/signin'
       if (form) check(headers.origin === origin.origin, '登录来源不正确', 403)
       const data = await body(req, 16384, form)
-      const home = form && data.demo === '1' ? '/?demo=1' : '/'
-      function redirect(location) {
-        res.writeHead(303, { Location: location })
-        res.end()
-      }
+      const home = form && data.demo === '1' ? '/?demo=1' : form && data.lite === '1' ? '/api/lite' : '/'
       try {
         rate('login:' + ip, 10)
         const days = form && ['0', '7', '30'].includes(data.rememberDays) ? Number(data.rememberDays) :
@@ -183,7 +208,7 @@ export async function start(config, dir = dataDir, file = null) {
         } finally { busy = false }
       } catch (e) {
         if (!form || ![400, 401, 429].includes(e.status)) throw e
-        return redirect(`${home}${home === '/' ? '?' : '&'}signin=${e.status === 429 ? 'busy' : 'invalid'}`)
+        return redirect(`${home}${home.includes('?') ? '&' : '?'}signin=${e.status === 429 ? 'busy' : 'invalid'}`)
       }
       if (form) return redirect(home)
       return { ok: true }

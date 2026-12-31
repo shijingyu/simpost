@@ -95,7 +95,7 @@ test('显式纯 HTTP：无证书启动，原生登录、设备鉴权、收件开
   await restart()
   assert.equal((await settings()).httpPort, httpPort)
   assert.equal((await push(device.token)).status, 404)
-  for (const path of ['/', '/api/summary', '/app.js']) {
+  for (const path of ['/', '/api/summary', '/app.js', '/lite', '/api/lite', '/lite-copy.js']) {
     assert.equal((await fetch(endpoint + path, {headers: {Cookie: cookie}})).status, 404)
   }
   assert.equal((await fetch(endpoint + '/api/webhook/sms/device', {method: 'POST',

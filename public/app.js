@@ -874,5 +874,6 @@ function systemPage() {
 start().catch(error => {
   if (error.name === 'AbortError') return;
   if (summary) { report(error); return; }
-  $('boot').replaceChildren(empty('server', '暂时无法连接简信', '请检查服务器与局域网连接。', btn('重新连接', 'refresh', () => location.reload())));
+  $('boot').replaceChildren(empty('server', '暂时无法连接简信', '请检查服务器与局域网连接。', btn('重新连接', 'refresh', () => location.reload())),
+    el('a', {class: 'btn', href: '/lite'}, '旧手机兼容版 · 设备接入'));
 });

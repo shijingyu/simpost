@@ -157,7 +157,7 @@ export function openStore(filename, config, changed = () => {}) {
     const sims = all('SELECT sim,phone FROM device_sims WHERE deviceId=? ORDER BY rowid', id)
     return { sims, simRevision: hash(JSON.stringify(sims)).toString('hex') }
   }
-  // Only called by the authenticated HTTPS administration route. Never add to summaries or MCP.
+  // Only called by authenticated administration routes. Never add to summaries or MCP.
   function webhookKey(id, supplied) {
     const row = one('SELECT tokenHash,sealedToken FROM devices WHERE id=?', id)
     check(row, '设备不存在', 404)
@@ -333,6 +333,6 @@ export function openStore(filename, config, changed = () => {}) {
       default: check(false, '不存在该查询', 404)
     }
   }
-  return { db, device, getDevice, webhookKey, accept, list, summary, query, getMessage, editMessage, readAll, saveSettings, saveRules, exportRows, notifyStatus: notifier.status,
+  return { db, device, devices, getDevice, webhookKey, accept, list, summary, query, getMessage, editMessage, readAll, saveSettings, saveRules, exportRows, notifyStatus: notifier.status,
     tick: () => notifier.tick(settings), async close() { await notifier.close(); db.close() } }
 }

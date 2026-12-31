@@ -5,7 +5,7 @@ const outcomes = {ok: '已接收', duplicate: '已去重', error: '失败'};
 const example = {sender: '10086', content: '话费余额为32.80元，剩余流量15.6GB。', sim: 'sim1'};
 
 // Sample bodies and parsing previews never receive a real credential.
-function sample(format, mapping, sim = example.sim) {
+export function sample(format, mapping, sim = example.sim) {
   if (format === 'text') return example.content;
   const data = Object.create(null);
   const json = format === 'json' || format === 'mqtt';

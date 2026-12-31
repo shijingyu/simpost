@@ -5,7 +5,9 @@
 | 方法与路径 | 请求或结果 |
 | --- | --- |
 | `POST /api/login` | `{"username":"admin","password":"管理员密码","rememberDays":0}` → `{"ok":true}`，会话 Cookie 设置 HttpOnly、SameSite=Strict，HTTPS 另设 Secure；兼容仅传 `password`。`rememberDays` 可为 `0`（默认 12 小时，重启失效）、`7` 或 `30`（天，可跨重启）。同一 IP 每分钟 10 次登录尝试。 |
-| `POST /api/signin` | 仅同源网页登录，例外使用 `application/x-www-form-urlencoded`。传 `username=admin`、`password`、`rememberDays`，可选 `demo=1`。303 跳转本站首页或演示页，失败带 `signin=invalid` 或 `signin=busy`。 |
+| `POST /api/signin` | 仅同源网页登录，例外使用 `application/x-www-form-urlencoded`。传 `username=admin`、`password`、`rememberDays`，可选 `demo=1` 或 `lite=1`。303 跳转本站首页、演示页或兼容版，失败带 `signin=invalid` 或 `signin=busy`。 |
+| `GET /api/lite` | `/lite` 跳转到此处。返回不缓存的兼容版 HTML。未登录显示表单；登录后显示正式设备，支持编辑页、收件箱和话费流量。GET 页面不包含设备密钥。 |
+| `POST /api/lite` | 已登录的同源 HTML 表单，使用 `application/x-www-form-urlencoded`。支持添加、编辑设备及 SIM、打开单台设备的 Webhook 示例、校验补录原密钥和退出。密钥不放进 URL。 |
 | `POST /api/logout` | 撤销当前会话，清除对应 Cookie。 |
 | `POST /api/password` | 仅正式后台，`{currentPassword,newPassword}`，验证当前密码后设置 12–256 字符的新密码，撤销所有会话。错误旧密码返回 403，配置已被外部修改则返回 409，均不写入。 |
 | `GET /api/summary` | 全局 `total`、`today`、`unread`、`starred`、`categories`、`parcels`、`recentParcels`、`devices`、`cards`、`mqtt`、`notify`、`settings`、`timezone`。 |

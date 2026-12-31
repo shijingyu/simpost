@@ -119,6 +119,10 @@ test('原生表单限定同源；只跳转到本站正式或演示首页，失�
     assert.equal(login.age, 7 * 86400)
     assert.equal(await access(login.cookie), 200)
   }
+  const lite = await request('signin', { ...form, lite: '1' })
+  assert.equal(lite.location, '/api/lite')
+  assert.ok(lite.secure)
+  assert.match((await request('lite', null, lite.cookie)).text, /添加设备/)
 })
 
 test('改密须登录并验证原密码；拒绝演示、重复或越界密码及覆盖外部变更', async t => {
