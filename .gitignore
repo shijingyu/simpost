@@ -10,6 +10,8 @@ data/
 *.crt
 *.token
 config.json
+sessions.json
+sessions.json.*.tmp
 .DS_Store
 *.tgz
 *.zip

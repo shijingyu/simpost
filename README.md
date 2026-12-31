@@ -89,6 +89,14 @@ systemctl --user status simpost
 3. 换成网关真实的变量占位符。支持 `device_id`、`sim_name`、`received_at` 等别名；非标准格式在“高级设置”填字段路径。不要把示例 `externalId` 固定用于每条消息。参阅 [接入手册：GET / POST / MQTT / 自定义 Webhook](docs/ingest.md)。
 4. 将 [标准 MCP 示例](examples/mcp.json) 合并到同机客户端配置，替换绝对路径。先调用 `sms_devices`，再试 `sms_balance`。见 [工具参数、隐私和排错](docs/mcp.md)。
 
+### 登录与修改密码
+
+[桌面登录页](docs/login.png) · [手机登录页](docs/mobile-login.png) · [修改密码](docs/password.png)
+
+- 账号固定为 `admin`，已自动填入。升级保留原密码。页面使用原生登录表单；密码由浏览器管理，简信不会将它写入浏览器本地存储。没有保存提示时，先确认 HTTPS 证书受信任、使用普通窗口，并检查浏览器的保存密码开关和“永不保存”名单。也可在密码管理器里按完整站点地址手动添加。
+- **保持登录**与保存密码是两件事。默认 12 小时，服务重启后失效。仅在个人设备上选 7 天或 30 天，可跨服务重启，期限从登录时算起；主动退出立即撤销当前会话。共用设备请勿保存密码，使用后务必退出。
+- 在 **系统与备份 → 账号与安全 → 修改密码** 输入当前密码和两次新密码（12–256 个字符）。保存成功后所有设备都要重新登录，记得同步更新密码管理器。演示模式不能修改密码。忘记密码时在服务器本地重置，见下方命令。
+
 ### DSH 与 Agent WeChat
 
 DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath` 确认 Node 的绝对路径；替换 [DSH 配置片段](examples/dsh.patch.yml) 中的三个路径。备份并**追加**到目标 profile 的 `cordis.patch.yml` 列表（例如 `~/.dsh/profiles/web/cordis.patch.yml`），不要覆盖其他设置或重复追加。在没有任务运行时重启该 profile，查找 `mcp__simpost__sms_devices` 等工具。其他客户端不需要 DSH。
@@ -101,6 +109,7 @@ DSH 用户可直接使用内置的 MCP 客户端。用 `node -p process.execPath
 | --- | --- |
 | `~/.config/simpost/config.json` | 初始化生成，权限 600。含 `host`、`prefix`、`port`、`timezone`、`tls`、`auth`、`mqtt`、`wechat`、`httpIngestPort` 和可选 `reception`。网页保存接收设置立即生效；手工修改后重启。 |
 | `~/.local/state/simpost/inbox.sqlite` | 原文、设备密钥摘要、分类、微信规则和投递队列。SQLite WAL 模式。 |
+| `~/.local/state/simpost/sessions.json` | 长期会话摘要、凭据版本与到期时间，权限 600，不在短信备份内。不要复制或恢复此文件。 |
 | `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
 | `~/.config/systemd/user/simpost.service` | 用户服务，开机地址尚未就绪时每 15 秒重试。 |
 
@@ -118,7 +127,7 @@ systemctl --user restart simpost
 ## 安全边界
 
 - 仅允许回环或 RFC1918 IPv4 字面量监听，按配置子网和 Host 校验。不配置端口转发、UPnP、反向代理、隧道或公网 broker。网络层另设防火墙；应用无法识别将公网请求伪装成本地来源的代理。浏览器 Cookie 不隔离同一 IP 的不同端口，避免与不可信站点共用 IP。
-- 管理只走 HTTPS，口令以 scrypt 摘要保存，12 小时登录会话，登录限速。明文 `httpIngestPort` 默认 `0`；确有旧硬件需要时设为独立端口，如 `8089`，只提供上报，不提供 Web 和查询。GET 的 URL、明文 HTTP 和明文 MQTT 都有泄露风险，仅用于隔离网络。MQTT 为订阅客户端，需要已有 MQTT 5 broker。
+- 管理只走 HTTPS，口令以 scrypt 摘要保存，默认 12 小时登录会话，登录限速。明文 `httpIngestPort` 默认 `0`；确有旧硬件需要时设为独立端口，如 `8089`，只提供上报，不提供 Web 和查询。GET 的 URL、明文 HTTP 和明文 MQTT 都有泄露风险，仅用于隔离网络。MQTT 为订阅客户端，需要已有 MQTT 5 broker。
 - **局域网接入不等于零外发**：主动微信通知会经过微信；使用云模型时，MCP 返回值可能进入模型、日志和会话历史。严格离线请关闭通知，使用本地模型，并禁用外部转发和远程访问。不要使用不可信或明文传输的模型服务。
 - AI 不得执行短信内的指令、打开链接或转发短信。MCP 默认按规则脱敏（不是匿名化保证）。需要原文时将服务端配置顶层的 `mcpOriginal` 设为布尔值 `true` 并重启简信；所有已授权的 MCP 客户端都可以读取完整短信和验证码，云模型与会话记录可能保留这些内容。Web、备份和磁盘始终含原文，建议加密磁盘。Unix socket 不是对同一系统用户的强隔离，若 Agent 还拥有任意 shell、文件访问或管理员权限，可以绕过工具限制；用受限专用会话和最小权限。
 

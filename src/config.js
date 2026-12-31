@@ -21,6 +21,10 @@ export function newLogin() {
   return { password, auth: { salt, digest } }
 }
 const derive = promisify(scrypt)
+export async function passwordAuth(password) {
+  const salt = randomBytes(16).toString('hex')
+  return { salt, digest: (await derive(password, salt, 32)).toString('hex') }
+}
 export async function authenticate(password, { salt, digest }) {
   if (typeof password !== 'string' || !password.length || password.length > 256) return false
   return timingSafeEqual(await derive(password, salt, 32), Buffer.from(digest, 'hex'))

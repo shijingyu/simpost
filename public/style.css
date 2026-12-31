@@ -107,9 +107,13 @@ input[readonly] { color: var(--muted); background: var(--paper); }
 .login-panel { align-self: center; padding: 54px clamp(32px, 5vw, 72px); }
 .login-panel h1 { margin-bottom: 9px; font-size: 29px; }
 .mobile-brand { display: none; }
-#signin { margin: 36px 0 26px; display: grid; gap: 10px; }
-#signin .btn, #signin .input-wrap { min-height: 48px; }
-#signin .btn { margin-top: 14px; gap: 12px; font-size: 16px; }
+#signin { margin: 28px 0 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#signin [data-icon] { display: inline-flex; }
+#signin .input-wrap + label { margin-top: 8px; }
+#signin .btn, #signin .input-wrap, #signin select { min-height: 46px; }
+#signin .btn { margin-top: 10px; gap: 12px; font-size: 16px; }
+.login-panel, .account-actions { min-width: 0; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .privacy { font-size: 12px; gap: 5px; justify-content: center; }
 .privacy svg { width: 15px; }
 
@@ -354,7 +358,7 @@ details p { margin: 6px 0 14px; font-size: 13px; }
   input, select, textarea { font-size: 16px; }
   .input-wrap input::placeholder { font-size: 14px; }
   .cover, .sidebar .brand, .sidebar-foot, .project-link { display: none; }
-  .mobile-brand { display: flex; margin-bottom: 50px; }
+  .mobile-brand { display: flex; margin-bottom: 30px; }
   .welcome { display: block; max-width: 430px; border-radius: 22px; padding: 0; }
   #login { padding: 18px; }
   .login-panel { padding: 34px 26px; }

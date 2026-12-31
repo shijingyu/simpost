@@ -1,6 +1,6 @@
 {
   "name": "simpost",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "repository": "github:shijingyu/simpost",
   "description": "LAN-first, multi-SIM SMS inbox with an independent read-only MCP server",
   "license": "MIT",

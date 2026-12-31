@@ -1,14 +1,15 @@
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, createReadStream, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
 import { pipeline } from 'node:stream/promises'
 import { backup } from 'node:sqlite'
-import { authenticate, configPath, dataDir, network, privateDir, readConfig } from './config.js'
+import { authenticate, configPath, dataDir, network, passwordAuth, privateDir, readConfig } from './config.js'
+import { openSessions } from './sessions.js'
 import { check, integer, openStore } from './store.js'
 import { createReceiver, configWriter } from './receive.js'
 import { csv, xlsx } from './export.js'
@@ -20,7 +21,6 @@ assets.set('/match-worker.js', 'text/javascript')
 assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
 const cookie = '__Secure-simpost'
-const ttl = 12 * 3600
 function json(res, value, code = 200) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(value))
@@ -49,8 +49,9 @@ function handle(handler) {
   }
 }
 
-async function body(req, limit = 16384) {
-  check(/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''), '请使用 JSON', 415)
+async function body(req, limit = 16384, form = false) {
+  const media = req.headers['content-type']?.split(';')[0].trim().toLowerCase()
+  check(media === (form ? 'application/x-www-form-urlencoded' : 'application/json'), '请求格式错误', 415)
   const chunks = []
   let size = 0
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -58,8 +59,10 @@ async function body(req, limit = 16384) {
     check(size <= limit, '请求过大', 413)
     chunks.push(chunk)
   }
+  const raw = Buffer.concat(chunks).toString()
+  if (form) return Object.fromEntries(new URLSearchParams(raw))
   let data
-  try { data = JSON.parse(Buffer.concat(chunks).toString() || '{}') } catch { check(false, 'JSON 格式错误') }
+  try { data = JSON.parse(raw || '{}') } catch { check(false, 'JSON 格式错误') }
   check(data && typeof data === 'object' && !Array.isArray(data))
   return data
 }
@@ -87,8 +90,10 @@ export async function start(config, dir = dataDir, file = null) {
   const socket = join(dir, 'reader.sock')
   await prepareSocket(socket)
   const tls = { key: readFileSync(config.tls.key), cert: readFileSync(config.tls.cert), minVersion: 'TLSv1.2' }
-  const sessions = new Map(), streams = new Map(), limits = new Map(), servers = []
-  const active = id => sessions.get(id) > Date.now()
+  let auth = config.auth
+  const persist = file ? configWriter(file, config) : null
+  const sessions = openSessions(dir, auth.salt), streams = new Map(), limits = new Map(), servers = []
+  const { active } = sessions
   let closing = false, busy = false, backingUp = false, interval, notifyTimer, receiver, adminPort
   function broadcast(heartbeat = false) {
     for (const [res, id] of streams) {
@@ -135,6 +140,7 @@ export async function start(config, dir = dataDir, file = null) {
     check(connection.encrypted && connection.localPort === adminPort, '仅提供短信接收', 404)
     const asset = path === '/' ? '/index.html' : path
     if (method === 'GET' && assets.has(asset)) {
+      if (asset === '/index.html') res.setHeader('Referrer-Policy', 'same-origin')
       const data = readFileSync(new URL('../public' + asset, import.meta.url))
       res.writeHead(200, { 'Content-Type': assets.get(asset) + '; charset=utf-8' })
       return res.end(data)
@@ -142,17 +148,35 @@ export async function start(config, dir = dataDir, file = null) {
     check(!headers['sec-fetch-site'] || ['same-origin', 'none'].includes(headers['sec-fetch-site']), '拒绝跨源请求', 403)
     const sid = headers.cookie?.split(/;\s*/).find(s => s.startsWith(cookie + '='))?.slice(cookie.length + 1)
     const setCookie = (id, age) => res.setHeader('Set-Cookie', `${cookie}=${id}; HttpOnly; Secure; SameSite=Strict; Path=/api/; Max-Age=${age}`)
-    if (method === 'POST' && path === '/api/login') {
-      rate('login:' + ip, 10)
-      const data = await body(req)
-      check(!busy, '请稍后登录', 429)
-      busy = true
-      try { check(await authenticate(data.password, config.auth), '密码不正确', 401) } finally { busy = false }
-      const id = randomBytes(32).toString('hex')
-      sessions.delete(sid)
-      if (sessions.size >= 64) sessions.delete(sessions.keys().next().value)
-      sessions.set(id, Date.now() + ttl * 1000)
-      setCookie(id, ttl)
+    if (method === 'POST' && (path === '/api/login' || path === '/api/signin')) {
+      const form = path === '/api/signin'
+      if (form) check(headers.origin === origin.origin, '登录来源不正确', 403)
+      const data = await body(req, 16384, form)
+      const home = form && data.demo === '1' ? '/?demo=1' : '/'
+      function redirect(location) {
+        res.writeHead(303, { Location: location })
+        res.end()
+      }
+      try {
+        rate('login:' + ip, 10)
+        const days = form && ['0', '7', '30'].includes(data.rememberDays) ? Number(data.rememberDays) :
+          data.rememberDays === undefined ? 0 : data.rememberDays
+        check([0, 7, 30].includes(days), '登录时长无效')
+        check(!busy && !closing, '请稍后登录', 429)
+        busy = true
+        try {
+          const valid = await authenticate(data.password, auth)
+          check(valid && (data.username === 'admin' || (!form && data.username === undefined)), '账号或密码不正确', 401)
+          check(!closing, '请稍后登录', 429)
+          const { token, age } = sessions.issue(sid, days)
+          setCookie(token, age)
+          broadcast(true)
+        } finally { busy = false }
+      } catch (e) {
+        if (!form || ![400, 401, 429].includes(e.status)) throw e
+        return redirect(`${home}${home === '/' ? '?' : '&'}signin=${e.status === 429 ? 'busy' : 'invalid'}`)
+      }
+      if (form) return redirect(home)
       return { ok: true }
     }
     check(active(sid), '请重新登录', 401)
@@ -203,9 +227,29 @@ export async function start(config, dir = dataDir, file = null) {
       }
     } else {
       const data = await body(req)
+      check(active(sid) && !closing, '请重新登录', 401)
       const inbox = preview ? demo : store
       if (method === 'POST' && path === '/api/logout') {
-        sessions.delete(sid); setCookie('', 0); broadcast(true)
+        sessions.revoke(sid); setCookie('', 0); broadcast(true)
+        return { ok: true }
+      }
+      if (method === 'POST' && path === '/api/password') {
+        check(persist, '当前实例未启用密码写入', 409)
+        rate('password:' + ip, 10)
+        check(!busy, '请稍后再试', 429)
+        const { currentPassword, newPassword } = data
+        check(typeof newPassword === 'string' && newPassword.trim().length >= 12 && newPassword.length <= 256 &&
+          newPassword.isWellFormed() && !/[\r\n\0]/.test(newPassword), '新密码需为 12–256 个字符，不含换行')
+        check(newPassword !== currentPassword, '新密码不能与当前密码相同')
+        busy = true
+        try {
+          check(await authenticate(currentPassword, auth), '当前密码不正确', 403)
+          const next = await passwordAuth(newPassword)
+          check(active(sid) && !closing, '请重新登录', 401)
+          persist({ auth: next })
+          auth = next
+          sessions.reset(next.salt); setCookie('', 0); broadcast(true)
+        } finally { busy = false }
         return { ok: true }
       }
       if (method === 'PUT' && path === '/api/settings') return store.saveSettings(data)
@@ -256,12 +300,12 @@ export async function start(config, dir = dataDir, file = null) {
     const address = await listen(https.createServer(tls, handle(web)), { host: config.host, port: config.port })
     adminPort = address.port
     receiver = createReceiver({ store, config, adminPort, bind, changed: broadcast,
-      persist: file ? configWriter(file, config) : () => {} })
+      persist: persist || (() => {}) })
     await receiver.start()
     let previous = ''
     interval = setInterval(() => {
       for (const [key, entry] of limits) if (entry.until <= Date.now()) limits.delete(key)
-      for (const id of sessions.keys()) if (!active(id)) sessions.delete(id)
+      sessions.expire()
       broadcast(true)
     }, 15000)
     notifyTimer = setInterval(async () => {

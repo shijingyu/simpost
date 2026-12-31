@@ -4,8 +4,10 @@
 
 | 方法与路径 | 请求或结果 |
 | --- | --- |
-| `POST /api/login` | `{"password":"管理员密码"}` → `{"ok":true}`，返回 HttpOnly、Secure、SameSite=Strict 会话 Cookie；同一 IP 每分钟 10 次登录尝试。 |
-| `POST /api/logout` | 注销当前会话；重启服务使所有会话失效。 |
+| `POST /api/login` | `{"username":"admin","password":"管理员密码","rememberDays":0}` → `{"ok":true}`，返回 HttpOnly、Secure、SameSite=Strict 会话 Cookie；兼容仅传 `password`。`rememberDays` 可为 `0`（默认 12 小时，重启失效）、`7` 或 `30`（天，可跨重启）。同一 IP 每分钟 10 次登录尝试。 |
+| `POST /api/signin` | 仅同源网页登录，例外使用 `application/x-www-form-urlencoded`。传 `username=admin`、`password`、`rememberDays`，可选 `demo=1`。303 跳转本站首页或演示页，失败带 `signin=invalid` 或 `signin=busy`。 |
+| `POST /api/logout` | 撤销当前会话，清除对应 Cookie。 |
+| `POST /api/password` | 仅正式后台，`{currentPassword,newPassword}`，验证当前密码后设置 12–256 字符的新密码，撤销所有会话。错误旧密码返回 403，配置已被外部修改则返回 409，均不写入。 |
 | `GET /api/summary` | 全局 `total`、`today`、`unread`、`starred`、`categories`、`parcels`、`recentParcels`、`devices`、`cards`、`mqtt`、`notify`、`settings`、`timezone`。 |
 | `GET /api/messages` | 分页筛选，返回 `{total,items}`，接收时间倒序、同时间按本机 ID 倒序。 |
 | `GET /api/messages/:id` | 单条已入库短信的当前详情，删除后返回 404。查看不改变已读状态。 |

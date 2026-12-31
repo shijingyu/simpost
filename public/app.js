@@ -111,6 +111,10 @@ function report(error) {
   else toast(message);
 }
 const demoMode = new URLSearchParams(location.search).get('demo') === '1';
+const signIn = $('signin');
+signIn.elements.demo.value = demoMode ? '1' : '0';
+const loginResult = new URLSearchParams(location.search).get('signin');
+if (loginResult) history.replaceState(null, '', demoMode ? '/?demo=1' : '/');
 const apiRoot = demoMode ? '/api/demo/' : '/api/';
 async function api(path, method = 'GET', data) {
   const generation = session;
@@ -123,7 +127,8 @@ async function api(path, method = 'GET', data) {
   const value = await response.json().catch(() => null);
   if (generation !== session) throw new DOMException('Session changed', 'AbortError');
   if (response.status === 401 && path !== 'login') {
-    showLogin(summary ? '登录已过期，请重新登录' : '');
+    showLogin(summary ? '登录已过期，请重新登录' : loginResult === 'busy' ? '尝试过于频繁，请稍后再试' :
+      loginResult === 'invalid' ? '账号或密码不正确，请重试' : '');
     throw new DOMException('Signed out', 'AbortError');
   }
   if (!response.ok) throw new Error(value?.error || `请求失败（${response.status}）`);
@@ -181,30 +186,22 @@ function showLogin(reason = '') {
   $('nav').replaceChildren(); $('view').replaceChildren(); $('actions').replaceChildren();
   $('shell').hidden = $('boot').hidden = true;
   $('login').hidden = false;
-  const password = input('password', {type: 'password', autocomplete: 'current-password', required: true, placeholder: '输入管理员密码', 'aria-label': '管理员密码'});
-  const eye = iconBtn('eye', '显示密码', () => {
-    const show = password.type === 'password';
-    password.type = show ? 'text' : 'password';
-    eye.title = show ? '隐藏密码' : '显示密码';
-    eye.setAttribute('aria-label', eye.title);
-    eye.replaceChildren(icon(show ? 'hidden' : 'eye'));
-  });
-  const enter = submit('登 录');
-  enter.append(icon('arrow'));
-  $('signin').replaceChildren(span('label', '管理员密码'), div('input-wrap', icon('lock'), password, eye),
-    el('p', {id: 'login-error', class: 'error', role: 'alert'}, reason), enter);
+  if (!signIn.isConnected) document.querySelector('.login-panel .privacy').before(signIn);
+  $('login-error').textContent = reason;
   document.title = '登录 · 简信';
 }
-$('signin').addEventListener('submit', event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const password = form.elements.password;
-  $('login-error').replaceChildren();
-  run(form.querySelector('[type=submit]'), async () => {
-    await api('login', 'POST', {password: password.value});
-    password.value = '';
-    await start();
-  });
+$('reveal').addEventListener('click', event => {
+  const eye = event.currentTarget, password = signIn.elements.password;
+  const show = password.type === 'password';
+  password.type = show ? 'text' : 'password';
+  eye.title = show ? '隐藏密码' : '显示密码';
+  eye.setAttribute('aria-label', eye.title);
+  eye.replaceChildren(icon(show ? 'hidden' : 'eye'));
+});
+// Let the browser submit and follow the redirect so its password manager can
+// distinguish a successful sign-in from another render of the login page.
+signIn.addEventListener('submit', () => {
+  signIn.elements.password.type = 'password';
 });
 function signOut() {
   confirmAction('退出登录？', '退出后需要重新输入管理员密码。', '退出登录', async () => {
@@ -225,6 +222,8 @@ function connection(online) {
 }
 async function start() {
   summary = await api('summary');
+  signIn.remove();
+  signIn.elements.password.value = '';
   $('boot').hidden = $('login').hidden = true;
   $('shell').hidden = false;
   navigate('inbox');
@@ -745,6 +744,22 @@ function backup() {
     muted('此文件用于完整备份。若只需要部分短信，可在收件箱中筛选并导出。')],
     [cancel(), el('a', {href: '/api/backup', class: 'btn primary', download: true}, icon('download'), '下载备份')]);
 }
+function changePassword() {
+  const password = (name, autocomplete) => input(name, {type: 'password', required: true,
+    autocomplete, minlength: name === 'currentPassword' ? 1 : 12, maxlength: 256});
+  modal('修改管理员密码', [input('username', {type: 'hidden', value: 'admin', autocomplete: 'username'}),
+    field('当前密码', password('currentPassword', 'current-password')),
+    field('新密码', password('newPassword', 'new-password'), '12–256 个字符，建议使用密码管理器生成。'),
+    field('确认新密码', password('confirmPassword', 'new-password')),
+    div('warning', icon('shield'), '修改后所有设备都将退出登录，包括已选择长期登录的设备。')],
+  [cancel(), submit('确认修改')], async data => {
+    const currentPassword = data.get('currentPassword'), newPassword = data.get('newPassword');
+    if (newPassword !== data.get('confirmPassword')) throw new Error('两次输入的新密码不一致');
+    await api('password', 'POST', {currentPassword, newPassword});
+    showLogin();
+    toast('密码已修改，请使用新密码登录');
+  });
+}
 function systemPage() {
   const mqtt = summary.mqtt;
   const project = el('a', {href: 'https://github.com/shijingyu/simpost', target: '_blank', rel: 'noopener noreferrer', class: 'link'},
@@ -768,7 +783,8 @@ function systemPage() {
       mqtt.error ? div('warning', icon('risk'), mqtt.error) : ''),
     div('stack', previewPanel, panel(panelHead('本地备份'), div('inset', muted('下载 SQLite 数据库快照，保存当前短信、设备和通知设置。'),
       btn('下载数据库备份', 'db', backup, 'btn primary'))),
-    panel(panelHead('当前会话'), div('inset', div('split', div('identity', span('avatar', icon('user')), '管理员'), btn('退出登录', 'logout', signOut)))))));
+    panel(panelHead('账号与安全'), div('inset', div('identity', span('avatar', icon('user')), '管理员 · admin'),
+      div('account-actions', btn('修改密码', 'lock', changePassword), btn('退出登录', 'logout', signOut)))))));
 }
 
 start().catch(error => {
