@@ -41,6 +41,16 @@
 
 `mqtt` 字段包括 `enabled,host,port,username,topicPrefix`。读取时 `passwordSet` 表示是否保存过密码。写入时省略 `password` 保留，传空字符串明确清除；修改主机、端口或用户名不能复用旧密码。[接入方式和端口限制](ingest.md)
 
+## 短信发送设置
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/send` | 管理员读取 `{enabled,revision,routes,logs}`，线路只返回 `keySet`，不返回密钥。最近 100 条日志含脱敏号码、卡槽、时间、记录 ID 和状态。 |
+| `PUT /api/send` | 提交当前 `revision`、`enabled`、完整 `routes` 数组。开启时要求 `confirmDirect:true`，启用明文线路还需 `confirmPlain:true`。返回更新后的设置。 |
+| `POST /api/send/preview` | `{route,to,text}` → `{url,headers,body}`。只校验并预览，不接入网关、不写入发送日志，不需要真实密钥。 |
+
+`route` 包含 `name,enabled,from,slot,url,auth,template,success`；`template` 是 JSON 文本。创建时不传 `id`，更新时沿用原 ID；省略 `key` 保留原密钥，修改地址或鉴权方式后须重新提供，选择 `none` 则清除。详见[网关配置与 MCP 直发](send.md)。Web 管理接口不提供实际下发端点。
+
 ## 演示收件箱
 
 访问 `/?demo=1`，沿用管理员登录和退出接口。其他请求按路径选择数据库，不会将同一浏览器的正式标签页切换到演示模式。只有以下接口支持 `/api/demo/` 前缀：
@@ -48,6 +58,7 @@
 - `GET summary`（返回 `demo: true`）、`GET messages`、`GET messages/:id`、`GET export.csv`、`GET export.xlsx`，筛选方式同正式收件箱。
 - `PATCH messages/:id`、`DELETE messages/:id`、`POST read-all`、`PUT rules` 只操作内存样例。
 - 上述 `receive` 系列接口均可在演示前缀使用，只操作内存中的演示设置和映射，MQTT 测试只校验参数并返回 `simulated: true`。
+- `GET send`、`PUT send` 和 `POST send/preview` 使用独立演示线路，不会启用正式发送或访问网关。
 - `POST /api/demo/reset`，JSON 请求体 `{}`，恢复 [48 条样例](../examples/sms.json) 与 4 条预设规则。演示状态由整个进程共享，重启后同样恢复初始状态。
 
 演示接口不提供外部上报、设备管理写入、通知设置、备份或事件流。它不是匿名访客模式，不要为分享演示而提供管理员密码。

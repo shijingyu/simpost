@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import { backup } from 'node:sqlite'
 import { authenticate, configPath, dataDir, network, passwordAuth, privateDir, readConfig } from './config.js'
 import { openSessions } from './sessions.js'
+import { createSender } from './send.js'
 import { check, integer, openStore } from './store.js'
 import { createReceiver, configWriter } from './receive.js'
 import { csv, xlsx } from './export.js'
@@ -20,6 +21,8 @@ assets.set('/fields.js', 'text/javascript')
 assets.set('/match-worker.js', 'text/javascript')
 assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
+assets.set('/send.js', 'text/javascript')
+assets.set('/send.css', 'text/css')
 const cookie = '__Secure-simpost'
 function json(res, value, code = 200) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -87,8 +90,9 @@ export async function start(config, dir = dataDir, file = null) {
   process.env.TZ = config.timezone
   const allowed = network(config.host, config.prefix)
   privateDir(dir)
-  const socket = join(dir, 'reader.sock')
+  const socket = join(dir, 'reader.sock'), sendSocket = join(dir, 'sender.sock')
   await prepareSocket(socket)
+  await prepareSocket(sendSocket)
   const tls = { key: readFileSync(config.tls.key), cert: readFileSync(config.tls.cert), minVersion: 'TLSv1.2' }
   let auth = config.auth
   const persist = file ? configWriter(file, config) : null
@@ -101,11 +105,13 @@ export async function start(config, dir = dataDir, file = null) {
       else if (!res.write(heartbeat ? ': keepalive\n\n' : 'data: changed\n\n')) res.destroy()
     }
   }
+  const sender = createSender({ filename: join(dir, 'sender.sqlite'), initial: config.outbound, persist })
   const store = openStore(join(dir, 'inbox.sqlite'), config, broadcast)
-  let demo, demoReceiver
+  let demo, demoReceiver, demoSender
   function loadDemo() {
     demo = createDemo(config.timezone)
     demoReceiver = createReceiver({ store: demo, demo: true, adminPort: 8088 })
+    demoSender = createSender({ demo: true })
   }
   function rate(key, max) {
     const now = Date.now()
@@ -192,8 +198,13 @@ export async function start(config, dir = dataDir, file = null) {
         await old?.close()
         return { ok: true }
       }
-      check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?)$/.test(path), '演示模式不提供此操作', 404)
+      check(/^\/api\/(?:summary|messages(?:\/\d+)?|read-all|rules|export\.(?:csv|xlsx)|receive(?:\/(?:mapping|preview|test))?|send(?:\/preview)?)$/.test(path), '演示模式不提供此操作', 404)
       if (!demo) loadDemo()
+    }
+    if (path === '/api/send' || path.startsWith('/api/send/')) {
+      const data = method === 'GET' ? null : await body(req, 384 * 1024)
+      check(active(sid) && !closing, '请重新登录', 401)
+      return (preview ? demoSender : sender).api(path, method, data)
     }
     if (path === '/api/receive' || path.startsWith('/api/receive/')) {
       if (path === '/api/receive/test') rate('test:' + ip, 10)
@@ -283,6 +294,7 @@ export async function start(config, dir = dataDir, file = null) {
     closing = true
     clearInterval(interval); clearInterval(notifyTimer); broadcast()
     await receiver?.close()
+    await sender.close()
     await Promise.all(servers.map(server => new Promise(resolve => {
       server.close(resolve)
       server.closeAllConnections()
@@ -297,6 +309,14 @@ export async function start(config, dir = dataDir, file = null) {
     }))
     await listen(reader, { path: socket })
     chmodSync(socket, 0o600)
+    // Separate capability: neither the HTTP admin API nor the reader can send.
+    const writer = http.createServer(handle(async (req, res, url) => {
+      check(req.method === 'POST' && url.pathname === '/v1/sms_send' && !url.search, '仅支持本机短信下发', 404)
+      check(!closing, '服务正在关闭', 409)
+      return sender.send(await body(req))
+    }))
+    await listen(writer, { path: sendSocket })
+    chmodSync(sendSocket, 0o600)
     const address = await listen(https.createServer(tls, handle(web)), { host: config.host, port: config.port })
     adminPort = address.port
     receiver = createReceiver({ store, config, adminPort, bind, changed: broadcast,
@@ -316,7 +336,7 @@ export async function start(config, dir = dataDir, file = null) {
         previous = current
       } catch (e) { console.error('提醒处理失败', e.code || e.name) }
     }, 30000)
-    return { address, socket, close, get ingest() {
+    return { address, socket, sendSocket, close, get ingest() {
       const r = receiver.transport()
       return r.httpEnabled ? { address: config.host, family: 'IPv4', port: r.httpPort } : null
     } }

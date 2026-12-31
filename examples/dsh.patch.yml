@@ -10,5 +10,8 @@
           - /home/example/simpost/mcp/server.js
           - --socket
           - /home/example/.local/state/simpost/reader.sock
+          # Optional: uncomment both lines only for trusted direct SMS access.
+          # - --send-socket
+          # - /home/example/.local/state/simpost/sender.sock
         failOnStartupError: false
         startupTimeoutMs: 15000

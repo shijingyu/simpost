@@ -365,7 +365,7 @@ details p { margin: 6px 0 14px; font-size: 13px; }
   .login-panel h1 { font-size: 25px; }
   #signin { margin-top: 28px; }
   .sidebar { inset: auto 0 0; width: auto; padding: 5px 6px max(5px, env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line); background: white; }
-  #nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; gap: 2px; }
+  #nav { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 0; gap: 1px; }
   #nav button, #nav button[aria-current] { padding: 8px 0; background: transparent; gap: 4px; font-size: 11px; }
   #nav button[aria-current]::before { content: ''; background: var(--mint); width: 40px; height: 28px; position: absolute; top: 4px; z-index: -1; border-radius: 14px; }
   #nav .badge { left: calc(50% + 7px); right: auto; top: 0; }

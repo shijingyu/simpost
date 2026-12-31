@@ -1,0 +1,74 @@
+.send { overflow-wrap: anywhere; }
+.send, .send .stack, .send .inset > *, .send .form-grid > *, .sd-route > * { min-width: 0; }
+.sd-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.sd-columns { display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+.send .panel-head, .send .settings-footer { flex-wrap: wrap; }
+.send .muted, .sd-url, .sd-log time { font-size: 13px; line-height: 1.7; }
+.send .inset { gap: 14px; }
+.send .btn:disabled, .send .link:disabled, .send input:disabled { cursor: not-allowed; opacity: .55; }
+.sd-actions, .sd-edit-bar, .sd-url, .sd-numbers, .sd-blank { display: flex; align-items: center; gap: 10px; }
+.sd-edit-bar { justify-content: space-between; }
+.sd-actions { justify-content: flex-end; flex-wrap: wrap; }
+.sd-confirm { cursor: pointer; }
+.sd-confirm input { flex: none; margin: 2px 0; width: 18px; height: 18px; accent-color: var(--jade); }
+.sd-changes, .sd-route, .sd-limits, .sd-code, .sd-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sd-route, .sd-log, .sd-tip { padding: 16px 24px; }
+.sd-route + .sd-route, .sd-log + .sd-log, .sd-tip, .sd-limits, .sd-result { border-top: 1px solid var(--line); }
+.sd-route .identity h3 { font-size: 15px; }
+.sd-route .identity small { font-size: 13px; }
+.sd-route .actions { gap: 18px; }
+.sd-route .split { flex-wrap: wrap; }
+.sd-route .identity { flex: 1 1 160px; }
+.sd-url, .sd-blank, .sd-log time, .sd-log > svg { color: var(--muted); }
+.sd-url { gap: 7px; align-items: baseline; }
+.sd-url svg { align-self: center; }
+.sd-code { gap: 5px; }
+.sd-code code, .sd-limits code { color: #224d41; background: #f4f7f3; padding: 12px 14px; border-radius: 11px; white-space: pre-wrap; word-break: break-word; }
+.sd-code code, .sd-limits code, .send [name=template] { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; line-height: 1.65; }
+.sd-limits, .sd-result { padding-top: 16px; }
+.sd-result:empty { display: none; }
+.sd-blank { padding: 32px 18px; justify-content: center; font-size: 13px; }
+.sd-log { width: 100%; background: transparent; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, .7fr) minmax(145px, .9fr) 105px auto; gap: 12px; align-items: center; text-align: left; }
+.sd-log .pill { justify-self: end; }
+.sd-numbers { font-weight: 550; }
+.sd-numbers svg { color: var(--muted); }
+.sd-accepted { color: var(--jade-dark); background: var(--mint); }
+.sd-accepted::before { background: #18ac7e; }
+.sd-rejected { color: var(--danger); background: #fdece9; }
+.sd-unknown { color: #86511a; background: #fff4df; }
+.sd-rejected::before, .sd-unknown::before { background: currentColor; }
+.send .sd-pair { grid-template-columns: minmax(0, 1.5fr) minmax(90px, 1fr); }
+.send .sd-pair + small { margin-top: -8px; }
+@media (hover:hover) {
+  .sd-log:hover { background: #f4f9f5; }
+}
+@media (max-width: 1180px) {
+  .sd-columns { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; }
+  .sd-route, .sd-log, .sd-tip { padding-inline: 18px; }
+}
+@media (max-width: 910px) {
+  .sd-columns { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .sd-log { grid-template-columns: minmax(0, 1fr) auto 16px; gap: 6px 10px; }
+  .sd-log .pill { grid-row: 1; grid-column: 2; }
+  .sd-log time { grid-row: 2; grid-column: 2; text-align: right; }
+  .sd-log > svg { grid-row: 1 / 3; grid-column: 3; }
+}
+@media (max-width: 760px) {
+  .sd-route, .sd-log, .sd-tip { padding: 14px 16px; }
+  .send .inset > .btn { width: 100%; }
+  .sd-route .actions { gap: 14px; }
+  .sd-route .link { min-height: 38px; }
+}
+@media (max-width: 500px) {
+  .sd-log { grid-template-columns: minmax(0, 1fr) auto; }
+  .sd-log > svg { display: none; }
+  .sd-log .sd-numbers { grid-column: 1 / -1; }
+  .sd-log .pill { grid-row: 2; }
+  .sd-log time { grid-row: 3; grid-column: 1 / -1; text-align: left; }
+  .send .form-grid:not(.sd-pair) { grid-template-columns: minmax(0, 1fr); }
+  .sd-routes .btn { min-height: 36px; padding-inline: 10px; }
+}
+@media (max-width: 360px) {
+  .send .sd-pair { grid-template-columns: minmax(0, 1fr); }
+  .sd-actions .btn { padding-inline: 10px; }
+}

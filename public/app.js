@@ -1,5 +1,6 @@
 import { builtins } from './fields.js';
 import { mountReceive } from './receive.js';
+import { mountSend } from './send.js';
 
 // Everything displayed from the server is a text node or a form value, never HTML.
 const $ = id => document.getElementById(id);
@@ -17,6 +18,7 @@ const div = (classes, ...children) => el('div', {class: classes}, ...children);
 const span = (classes, ...children) => el('span', {class: classes}, ...children);
 const muted = text => el('p', {class: 'muted'}, text);
 const symbols = {
+  send: 'M22 2 2 10l8 4 4 8 8-20ZM10 14 22 2',
   receive: 'M12 2v12m-5-5 5 5 5-5M6 5H4L2 15v5a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-5L20 5h-2M2 15h5l2 3h6l2-3h5',
   code: 'M7 7 2 12l5 5M17 7l5 5-5 5M14 4l-4 16',
   external: 'M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
@@ -80,7 +82,7 @@ const panel = (...children) => el('section', {class: 'panel'}, ...children);
 const panelHead = (title, ...actions) => div('panel-head', el('h2', {}, title), ...actions);
 
 const categories = new Map(Object.entries({telecom: '运营商', parcel: '快递', otp: '验证码', bank: '银行', ad: '广告', risk: '风险', other: '其他'}));
-const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['bell', '微信通知'], ['server', '系统与备份'] ];
+const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '微信通知'], ['server', '系统与备份'] ];
 const pageSize = 30;
 let summary, source, toastTimer, searchTimer, fallbackTimer;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
@@ -245,7 +247,7 @@ function drawNav() {
       if (page !== id) navigate(id);
       else window.scrollTo(0, 0);
     }},
-      icon(id, 20), span('nav-full', name), span('nav-short', ({overview:'概览', devices:'设备', receive:'接收', bell:'通知', server:'系统'})[id] || name));
+      icon(id, 20), span('nav-full', name), span('nav-short', ({inbox:'收件', overview:'概览', devices:'设备', receive:'接收', send:'发送', bell:'通知', server:'系统'})[id] || name));
     if (id === 'inbox' && summary.unread) link.append(span('badge', summary.unread > 99 ? '99+' : summary.unread));
     return link;
   }));
@@ -569,8 +571,11 @@ function exportDialog() {
 function drawPage(initial) {
   if (page === 'overview') overview();
   if (page === 'devices') devicesPage();
-  if (page === 'receive' && initial) Promise.resolve(mountReceive({ el, div, span, icon, btn, field, input, submit,
-    panel, panelHead, muted, api, run, toast, report, copyButton, modal, closeDialog, navigate, time, summary, demoMode, refresh, openMessage: detail })).catch(report);
+  if (initial && (page === 'receive' || page === 'send')) {
+    const mount = page === 'send' ? mountSend : mountReceive;
+    Promise.resolve(mount({ el, div, span, icon, btn, field, input, submit,
+      panel, panelHead, muted, api, run, toast, report, copyButton, modal, closeDialog, navigate, time, summary, demoMode, refresh, openMessage: detail })).catch(report);
+  }
   if (page === 'bell') {
     if (initial) notifyPage();
     deliveryStatus();
