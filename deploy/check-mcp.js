@@ -49,7 +49,7 @@ async function run() {
       await verify(config, true)
       await verify(config, false)
       console.log(`MCP Streamable HTTP：${endpoint(config)}（9 个工具已验证，未发送短信）`)
-      console.log('在其他电脑接入 WorkBuddy 等客户端：登录简信 → 系统与备份 → MCP 客户端接入 → 添加客户端。使用一次性配对码，不要向 AI 发送长期令牌。')
+      console.log('在其他电脑接入 WorkBuddy 等客户端：登录简信 → AI与MCP → 添加客户端。使用一次性配对码，不要向 AI 发送长期令牌。')
       console.log(`完整配置：${clientPath(dataDir)}\n只读配置（8 个工具）：${clientPath(dataDir, true)}\n均含私有令牌，请勿公开。实际发送须有已启用的网关线路和直发授权。`)
       return
     } catch (e) {

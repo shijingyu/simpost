@@ -27,6 +27,7 @@ const symbols = {
   overview: 'M3 4h7v9H3zM14 4h7v5h-7zM14 13h7v7h-7zM3 17h7v3H3z',
   devices: 'M10 18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v2M6 21h4m5-11h5q1 0 1 1v9q0 1-1 1h-5q-1 0-1-1v-9q0-1 1-1zm2 8h1',
   bell: 'M18.5 10a6.5 6.5 0 0 0-13 0c0 4-1 5-2 6q-1 1 1 1h15q2 0 1-1c-1-1-2-2-2-6ZM10 20q2 3 4 0M12 3V2',
+  mcp: 'M12 7V3H9M6 7h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3ZM8.5 12v3m7-3v3M1 13h2m18 0h2',
   server: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h.5M6 17h.5M10 7h3M10 17h3',
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21a8 7 0 0 1 16 0',
   logout: 'M11 4H5q-2 0-2 2v12q0 2 2 2h6m-1-8h11m-5-5 5 5-5 5',
@@ -83,7 +84,7 @@ const panel = (...children) => el('section', {class: 'panel'}, ...children);
 const panelHead = (title, ...actions) => div('panel-head', el('h2', {}, title), ...actions);
 
 const categories = new Map(Object.entries({telecom: '运营商', parcel: '快递', otp: '验证码', bank: '银行', ad: '广告', risk: '风险', other: '其他'}));
-const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '微信通知'], ['server', '系统与备份'] ];
+const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '微信通知'], ['mcp', 'AI与MCP'], ['server', '系统与备份'] ];
 const pageSize = 30;
 let summary, source, toastTimer, searchTimer, fallbackTimer, unmountMcp;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
@@ -611,6 +612,7 @@ function drawPage(initial) {
     if (initial) notifyPage();
     deliveryStatus();
   }
+  if (initial && page === 'mcp') mcpPage();
   if (page === 'server') systemPage();
 }
 function pill(label, active) {
@@ -847,6 +849,17 @@ function changePassword() {
     toast('密码已修改，请使用新密码登录');
   });
 }
+function mcpPage() {
+  if (demoMode) {
+    $('view').replaceChildren(panel(panelHead('MCP 客户端接入'), div('inset',
+      muted('演示模式不能配对或查看真实客户端。请在正式后台的「AI与MCP」中操作。'))));
+    return;
+  }
+  const mcp = panel();
+  $('view').replaceChildren(mcp);
+  unmountMcp = mountMcp(mcp, {el, div, span, icon, btn, field, input, submit, panelHead, muted,
+    api, run, toast, copyButton, modal, closeDialog, cancel, time, pill, summary});
+}
 function systemPage() {
   const mqtt = summary.mqtt;
   const project = el('a', {href: 'https://github.com/shijingyu/simpost', target: '_blank', rel: 'noopener noreferrer', class: 'link'},
@@ -859,28 +872,18 @@ function systemPage() {
       await api('reset', 'POST', {}); toast('演示数据已重置'); navigate('inbox');
     }), 'btn primary') : el('a', {href: '/?demo=1', class: 'btn'}, '打开演示收件箱')));
   if (demoMode) {
-    $('view').replaceChildren(previewPanel,
-      panel(panelHead('MCP 客户端接入'), div('inset', muted('演示模式不能配对或查看真实客户端。请在正式后台的「系统与备份」中操作。'))),
-      panel(row('开源项目', project)));
+    $('view').replaceChildren(previewPanel, panel(row('开源项目', project)));
     return;
   }
   const grid = div('system-grid',
     panel(panelHead('系统信息'), row('开源项目', project), row('服务器时区', summary.timezone), row('短信总数', count(summary.total)),
       row('设备 / SIM 卡', `${summary.devices.length} / ${summary.cards.length}`), row('MQTT', pill(status, mqtt.connected)),
-      row('MCP 只读查询', pill(summary.mcpOriginal ? '短信原文' : '脱敏模式', false)),
-      summary.mcpOriginal ? div('warning', icon('shield'), 'AI 查询可能将完整短信（含验证码）传给模型和会话记录。') : '',
       mqtt.error ? div('warning', icon('risk'), mqtt.error) : ''),
     div('stack', previewPanel, panel(panelHead('本地备份'), div('inset', muted('下载 SQLite 数据库快照，保存当前短信、设备和通知设置。'),
       btn('下载数据库备份', 'db', backup, 'btn primary'))),
     panel(panelHead('账号与安全'), div('inset', div('identity', span('avatar', icon('user')), '管理员 · admin'),
       div('account-actions', btn('修改密码', 'lock', changePassword), btn('退出登录', 'logout', signOut))))));
-  // SMS events refresh the system counters, not an active pairing or its form.
-  const previous = $('view').querySelector('.system-grid');
-  if (previous) { previous.replaceWith(grid); return; }
-  const mcp = panel();
-  $('view').replaceChildren(mcp, grid);
-  unmountMcp = mountMcp(mcp, {el, div, span, icon, btn, field, input, submit, panelHead, muted,
-    api, run, toast, copyButton, modal, closeDialog, cancel, time, pill, summary});
+  $('view').replaceChildren(grid);
 }
 
 start().catch(error => {

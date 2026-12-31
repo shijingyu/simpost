@@ -5,6 +5,8 @@ export function mountMcp(root, ui) {
   const scopeText = scope => scope === 'full' ? '查询和发送 · 9 个工具' : '只读查询 · 8 个工具';
   const password = () => input('password', {type: 'password', autocomplete: 'current-password', required: true, maxlength: 256});
   const warning = text => div('warning', icon('risk'), span('', text));
+  const queryMode = summary.mcpOriginal ? '短信原文' : '脱敏模式';
+  const privacy = summary.mcpOriginal ? [warning('AI 查询可能将完整短信（含验证码）传给模型和会话记录。')] : [];
   const consent = (check, text) => el('label', {class: 'mc-consent'}, check, span('', text));
   const add = btn('添加客户端', 'plus', openPair, 'btn primary');
   const refresh = btn('刷新', 'refresh', () => run(refresh, load), 'link');
@@ -130,14 +132,16 @@ export function mountMcp(root, ui) {
       issued = null;
       renderPair(null);
       clients.replaceChildren();
-      service.replaceChildren(muted('独立 HTTP MCP 未启用。请先在服务器上启用并重启简信，再重新加载。'));
+      service.replaceChildren(div('mc-meta', `短信查询：${queryMode}`), ...privacy,
+        muted('独立 HTTP MCP 未启用。请先在服务器上启用并重启简信，再重新加载。'));
       return;
     }
     if (previous?.url !== data.url || previous?.sendEnabled !== data.sendEnabled || !previous?.enabled) {
       service.replaceChildren(div('mc-line actions', el('code', {}, data.url), copyButton(data.url, '复制地址')),
-        div('mc-meta', 'Streamable HTTP', span('', summary.mcpOriginal ? '短信原文' : '脱敏模式'),
+        div('mc-meta', 'Streamable HTTP', span('', queryMode),
           span('', data.sendEnabled ? '短信直发已开启' : '短信直发已关闭')),
         muted('添加客户端后，复制一次性配对提示词给 WorkBuddy 等 AI，再回到这里确认授权。'),
+        ...privacy,
         ...(data.httpOnly ? [warning('当前使用 HTTP，配对码、令牌和短信均以明文传输。仅限可信隔离内网。')] : []));
     }
     if (data.pair) deadline = Date.now() + data.pair.expiresAt - data.now;
