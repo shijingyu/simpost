@@ -1,5 +1,6 @@
 import { createConnection, isIPv4 } from 'node:net';
 import { MqttClient } from 'mqtt';
+import { readMultipart } from './segments.js';
 
 const MAX_BYTES = 64 * 1024;
 const DEVICE_ID = /^[A-Za-z0-9_-]{1,48}$/;
@@ -34,6 +35,9 @@ export function validateMapping(mapping) {
     safeKey(path);
     if (path.split('.').some(key => !key.trim()) || /[\x00-\x1f\[\]]/.test(path)) fail('请使用点号分隔字段路径');
     normalized[name] = path;
+  }
+  if (/^(?:(?:data|sms)\.)?(?:multipart(?:\..*)?|concat(?:Ref|Total|Seq|_ref|_total|_seq))$/.test(normalized.token)) {
+    fail('密钥路径与长短信分段字段冲突');
   }
   for (const name of Object.keys(aliases)) {
     const secret = normalized.token;
@@ -114,13 +118,13 @@ function single(values, message, status = 400) {
   return present[0];
 }
 
-function scalar(value, name, max, fallback, preserve = false) {
+function scalar(value, name, max, fallback, preserve = false, allowWhitespace = false) {
   if (value === undefined || value === null || value === '') {
     if (fallback !== undefined) return fallback;
     fail(`缺少${name}`);
   }
   if (Number.isSafeInteger(value)) value = String(value);
-  if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0') || !value.isWellFormed()) fail(`${name}格式或长度错误`);
+  if (typeof value !== 'string' || (!allowWhitespace && !value.trim()) || value.length > max || value.includes('\0') || !value.isWellFormed()) fail(`${name}格式或长度错误`);
   return preserve ? value : value.trim();
 }
 
@@ -147,6 +151,7 @@ function resolveDeviceId(body, query, id, headerId) {
 
 function normalizeMessage(body, query, mapping, sender) {
   const sources = [body, body.data, body.sms, query].filter(source => source && typeof source === 'object');
+  const multipart = readMultipart(sources);
   function get(name) {
     if (Object.hasOwn(mapping, name)) return field(body, mapping[name]) ?? field(query, mapping[name]);
     // Some apps put the recipient's own phone number outside the nested SMS.
@@ -159,7 +164,8 @@ function normalizeMessage(body, query, mapping, sender) {
   }
   return {
     sender: scalar(get('sender') ?? sender, '发件人', 96),
-    content: scalar(get('content'), '短信内容', 8192, undefined, true),
+    content: scalar(get('content'), '短信内容', 8192, undefined, true, !!multipart),
+    ...(multipart ? { multipart } : {}),
     sim: scalar(get('sim'), 'SIM', 64, 'sim1'),
     receivedAt: timestamp(get('receivedAt')),
     externalId: scalar(get('externalId'), '外部编号', 128, ''),

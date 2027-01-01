@@ -26,6 +26,8 @@ assets.set('/receive.js', 'text/javascript')
 assets.set('/receive.css', 'text/css')
 assets.set('/send.js', 'text/javascript')
 assets.set('/send.css', 'text/css')
+assets.set('/push.js', 'text/javascript')
+assets.set('/push.css', 'text/css')
 assets.set('/mcp.js', 'text/javascript')
 assets.set('/mcp.css', 'text/css')
 assets.set('/lite.css', 'text/css')
@@ -119,7 +121,7 @@ export async function start(config, dir = dataDir, file = null) {
     }
   }
   const sender = createSender({ filename: join(dir, 'sender.sqlite'), initial: config.outbound, persist })
-  const store = openStore(join(dir, 'inbox.sqlite'), config, broadcast)
+  const store = openStore(join(dir, 'inbox.sqlite'), config, broadcast, persist)
   let demo, demoReceiver, demoSender
   function loadDemo() {
     demo = createDemo(config.timezone)
@@ -255,6 +257,12 @@ export async function start(config, dir = dataDir, file = null) {
         } finally { busy = false }
       }
       return clients.admin(action, data, sid)
+    }
+    if (path === '/api/push' || path === '/api/push/test') {
+      if (path === '/api/push/test') rate('push-test:' + ip, 10)
+      const data = method === 'GET' ? null : await body(req)
+      check(active(sid) && !closing, '请重新登录', 401)
+      return store.push.api(path, method, data)
     }
     if (path === '/api/send' || path.startsWith('/api/send/')) {
       const data = method === 'GET' ? null : await body(req, 384 * 1024)
@@ -399,6 +407,7 @@ export async function start(config, dir = dataDir, file = null) {
         profile: (readOnly, rotate) => prepareClient(dir, mcpUrl, readOnly, rotate) })
       server.on('request', handle(mcpHandler({ url: mcpUrl, clients, socket, sendSocket, allowed, rate, body })))
     }
+    store.push.start()
     let previous = ''
     interval = setInterval(() => {
       for (const [key, entry] of limits) if (entry.until <= Date.now()) limits.delete(key)

@@ -1,0 +1,25 @@
+.push-tabs { justify-self: start; background: #e9efe9; }
+.push-tabs .tab { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; transition: none; }
+.push-consent { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 13px; }
+.push-consent input { flex: none; margin: 2px 0 0; width: 17px; height: 17px; accent-color: var(--jade); }
+.push-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.push-actions + small { margin-top: -10px; text-align: right; }
+.push-draft { color: #86511a; }
+.push-message { flex-wrap: wrap; color: var(--jade-dark); }
+#push-status, .push-guide { font-size: 13px; }
+.push-origin { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.push-origin code { font-size: 14px; color: var(--jade-dark); }
+.push-guide summary { color: var(--jade-dark); cursor: pointer; }
+.push-guide pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; margin-bottom: 0;
+  background: var(--paper); border-radius: 10px; font-size: 12px; }
+@media (max-width: 980px) {
+  #push-status.inset { gap: 8px; }
+}
+@media (max-width: 760px) {
+  .push-tabs { justify-self: stretch; }
+  .push-tabs .tab, .push-actions .btn { flex: 1; }
+  .push-actions + small { text-align: left; }
+}
+@media (max-width: 480px) {
+  .push-header { grid-template-columns: minmax(0, 1fr); }
+}

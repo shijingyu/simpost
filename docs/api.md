@@ -10,7 +10,7 @@
 | `POST /api/lite` | 已登录的同源 HTML 表单，使用 `application/x-www-form-urlencoded`。支持添加、编辑设备及 SIM、打开单台设备的 Webhook 示例、校验补录原密钥和退出。密钥不放进 URL。 |
 | `POST /api/logout` | 撤销当前会话，清除对应 Cookie。 |
 | `POST /api/password` | 仅正式后台，`{currentPassword,newPassword}`，验证当前密码后设置 12–256 字符的新密码，撤销所有会话。错误旧密码返回 403，配置已被外部修改则返回 409，均不写入。 |
-| `GET /api/summary` | 全局 `total`、`today`、`unread`、`starred`、`categories`、`parcels`、`recentParcels`、`devices`、`cards`、`mqtt`、`notify`、`settings`、`timezone`。 |
+| `GET /api/summary` | 全局 `total`、`today`、`unread`、`starred`、`categories`、`parcels`、`recentParcels`、`devices`、`cards`、`mqtt`、`notify`、`httpPush`（仅投递统计）、`settings`、`timezone`。 |
 | `GET /api/messages` | 分页筛选，返回 `{total,items}`，接收时间倒序、同时间按本机 ID 倒序。 |
 | `GET /api/messages/:id` | 单条已入库短信的当前详情，删除后返回 404。查看不改变已读状态。 |
 | `GET /api/events` | SSE；`data: changed` 仅表示需重新拉取，注释帧为心跳。 |
@@ -18,13 +18,13 @@
 | `DELETE /api/messages/:id` | 不可撤销。不会删除已生成的备份、导出和外部会话副本。 |
 | `POST /api/read-all` | `{"filters":{"category":"telecom"}}`，作用于所有匹配分页；空对象 `{"filters":{}}` 表示全部。 |
 | `GET /api/export.csv`、`GET /api/export.xlsx` | 导出当前筛选全部分页，含原文。优先 XLSX（所有单元格按文本写入）；CSV 对常见公式前缀加单引号，导入时仍请关闭公式执行。 |
-| `GET /api/backup` | SQLite 一致性备份，含原文、设备鉴权摘要与设备密钥加密副本、登记的手机号、偏好和通知队列；不含密钥保护文件、管理员口令、TLS 私钥或微信令牌。 |
+| `GET /api/backup` | SQLite 一致性备份，含原文、未完成分段、设备鉴权摘要与设备密钥加密副本、登记的手机号、偏好和投递队列；不含密钥保护文件、管理员口令、TLS 私钥、微信令牌或 Webhook 推送地址与密钥。 |
 | `POST /api/devices` | `{"id":"lte1","name":"网关一","sims":[{"sim":"sim1","phone":"13800000001"},{"sim":"sim2","phone":"13800000002"}]}` → `{id,token}`。设备 ID 创建后不可变，可省略 `sims`。 |
 | `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`、`sims`；映射和 SIM 列表分别整体替换，未提供的字段不变。禁用后保留历史。 |
 | `PUT /api/devices/:id/sims` | `{sims,simRevision}`：只替换这台设备的 SIM 列表，`[]` 清空登记。建议提交 `summary.devices` 中对应的 `simRevision`，版本不符返回 409。 |
 | `POST /api/devices/:id/webhook-key` | 正式管理端用 `{}` 查询单台设备的 `{token}`，没有可解密的副本时为 `null`。用 `{token:原密钥}` 校验并加密补录，错误不会更改原密钥。不用于演示、MCP 或设备上报。 |
 | `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效，并同步替换加密副本。 |
-| `PUT /api/settings` | 替换[完整通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
+| `PUT /api/settings` | 替换[微信通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
 | `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
 
 短信筛选参数：`q`（发件人或正文包含，最长 128）、`deviceId`、`sim`、`from` / `to`（`YYYY-MM-DD`，按服务时区含当天）、`category`（`telecom/parcel/otp/bank/ad/risk/other`）、`unread=1`、`starred=1`。只有分页接口使用 `limit`（1–100，默认 30）与 `offset`（从 0 开始）。设备接收接口每来源 IP 每分钟 120 次。
@@ -46,6 +46,18 @@
 | `PUT /api/receive/mapping` | `{deviceId,mapping}`：只替换指定设备的映射，传空对象恢复默认别名。 |
 
 `mqtt` 字段包括 `enabled,host,port,username,topicPrefix`。读取时 `passwordSet` 表示是否保存过密码。写入时省略 `password` 保留，传空字符串明确清除；修改主机、端口或用户名不能复用旧密码。[接入方式和端口限制](ingest.md)
+
+## Webhook 推送
+
+正式管理员专用，演示模式不可用。以下是管理接口，向目标服务实际发送的请求见 [Webhook 推送协议](webhook-push.md)。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/push` | 返回 `{revision,enabled,configured,origin,headerName,headerSet,status}`，不返回路径、查询串或请求头值。`status` 含 `sent,failed,pending,lastAt,lastCode,lastError`，时间为 Unix 毫秒。 |
+| `PUT /api/push` | 提交 `{revision,enabled,url?,headerName?,headerValue?,confirmContent?,confirmPlain?}`，返回更新后的配置视图。启用须 `confirmContent:true`，启用 HTTP 另须 `confirmPlain:true`。省略地址沿用，停用且 `url:""` 清除配置。省略头值仅在地址和头名均未变时沿用，传空字符串清除。 |
+| `POST /api/push/test` | `{revision}`，明文 HTTP 需另传 `confirmPlain:true`。对已保存的地址发送模拟数据，返回 `{ok,statusCode,error}`，无 HTTP 响应时 `statusCode:null`。每 IP 每分钟最多 10 次。 |
+
+保存和测试均以 `revision` 防止误用其他标签页修改后的设置，版本不符返回 409。
 
 ## MCP 客户端授权
 

@@ -7,7 +7,7 @@
 - **Web 端**：短信转发软件、4G 模块和随身 Wi-Fi 都可以向 Web 端上报短信，你可以在后台集中查看和管理多张 SIM 卡的短信。
 - **MCP 服务**：AI 可以查询短信，也可以在你绑定发送网关并授权后，使用指定的 SIM 卡发送短信。
 
-简信已适配 **Agent WeChat**。配置[微信通知](docs/notifications.md)后，你可以在微信里接收短信提醒；将微信私聊接入已授权的 AI 会话后，还可以直接用微信查询和发送短信。
+**信息推送**有两个独立子栏目：[微信通知](docs/notifications.md)通过 Agent WeChat 发送固定提醒；[Webhook 推送](docs/webhook-push.md)可以将新短信原文 POST 到你的服务。两者默认关闭。将微信私聊接入已授权的 AI 会话后，还可以直接用微信查询和发送短信。
 
 > [!WARNING]
 > **Web 管理端、短信上报设备、接收接口和 MCP 都应放在可信内网，不要对公网开放。** 暴露到公网可能导致短信、验证码和密钥泄露。
@@ -21,7 +21,7 @@
 ### 首次部署 Linux 服务端
 
 ```text
-请按 https://github.com/shijingyu/simpost 的部署文档在我的 Linux 主机安装简信 Web 和独立的 Streamable HTTP MCP，仅限可信内网。先检查是否已有服务，不要重复安装或覆盖配置。验证 9 个工具（含 sms_send），告诉我后台地址、密码的安全获取方式和设备接入步骤。如需在另一台电脑上接入 AI，请引导我到「AI与MCP → 添加客户端」生成配对提示词。不要回显凭据、读取真实短信、开启发送总开关、试发短信或开启微信通知。
+请按 https://github.com/shijingyu/simpost 的部署文档在我的 Linux 主机安装简信 Web 和独立的 Streamable HTTP MCP，仅限可信内网。先检查是否已有服务，不要重复安装或覆盖配置。验证 9 个工具（含 sms_send），告诉我后台地址、密码的安全获取方式和设备接入步骤。如需在另一台电脑上接入 AI，请引导我到「AI与MCP → 添加客户端」生成配对提示词。不要回显凭据、读取真实短信、开启发送总开关、试发短信或开启信息推送。
 ```
 
 安装脚本自动选端口、生成凭据、启动服务并验证工具列表。已有同机客户端可按[兼容接入说明](docs/mcp.md#独立-http-mcp)配置。
@@ -46,7 +46,7 @@
 <!-- GitHub 的相对图片地址会跳转至 raw 域名。预览通过版本化 CDN 加载，点击图片打开仓库原图。 -->
 [![桌面收件箱，图中均为模拟短信](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/inbox.png)](docs/inbox.png)
 
-[系统架构图](#系统架构) · [演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md)
+[系统架构图](#系统架构) · [演示与测试用例](examples/README.md) · [网关适配](docs/ingest.md) · [Web API](docs/api.md) · [MCP 工具](docs/mcp.md) · [微信通知](docs/notifications.md) · [Webhook 推送](docs/webhook-push.md)
 
 ## 手机端预览
 
@@ -72,6 +72,12 @@
 [字段映射与模拟解析](docs/preview.png) · [MQTT 设置](docs/mqtt.png) · [接收日志](docs/logs.png) · [手机接收设置](docs/mobile-receive.png)
 
 演示模式允许修改模拟接收设置和映射，仅保存在内存中。演示地址是占位示例；测试连接不会访问网络。请勿在演示和截图中使用真实凭据。
+
+## 把收到的短信推送到 Webhook
+
+这是**简信向外推送**，与上面的设备收件地址方向相反。登录 **信息推送 → Webhook 推送**，先保持关闭，填写 HTTPS 地址和可选请求头（例如 `x-relay-key`），保存后点 **测试推送**。检查模拟短信和返回状态码，再确认允许发送原文并启用。不会补发历史短信。原微信设置在 **信息推送 → 微信通知**，升级不改变原有开关。
+
+固定 POST JSON，5 秒超时，2xx 成功；失败后分别间隔 10、60、300 秒重试。**接收端须按 `id` 去重。** 会发送所有新短信，包括验证码和银行短信，只能使用自己信任的服务。[请求体、卡槽和重试约定](docs/webhook-push.md) · [桌面](docs/push.png) · [手机](docs/push-mobile.png)
 
 ## 按手机号发短信
 
@@ -162,8 +168,8 @@ DSH 用户可使用内置的 MCP 客户端，参见 [Streamable HTTP 配置示�
 
 | 位置 | 用途 |
 | --- | --- |
-| `~/.config/simpost/config.json` | 初始化生成，权限 600。含 `host`、`prefix`、`port`、`timezone`、`tls` 或 `httpOnly: true`、`auth`、`mqtt`、`wechat`、`httpIngestPort` 和可选 `reception`。网页保存接收设置立即生效；手工修改后重启。 |
-| `~/.local/state/simpost/inbox.sqlite` | 原文、设备密钥摘要及加密副本、分类、微信规则和投递队列。SQLite WAL 模式。 |
+| `~/.config/simpost/config.json` | 初始化生成，权限 600。含 `host`、`prefix`、`port`、`timezone`、`tls` 或 `httpOnly: true`、`auth`、`mqtt`、`wechat`、`httpIngestPort` 和可选 `reception`、`httpPush`（含 Webhook 地址及请求头密钥）。网页保存接收或推送设置立即生效；手工修改后重启。 |
+| `~/.local/state/simpost/inbox.sqlite` | 原文、未拼完的长短信片段、设备密钥摘要及加密副本、分类、微信规则和投递队列。SQLite WAL 模式。 |
 | `~/.local/state/simpost/device-keys.secret` | 用于解密设备密钥，权限 600，不随网页备份下载。请单独安全备份；恢复时与数据库配套还原。缺失不影响原密钥收件，但需补录原密钥才能再次查看。 |
 | `~/.local/state/simpost/sessions.json` | 长期会话摘要、凭据版本与到期时间，权限 600，不在短信备份内。不要复制或恢复此文件。 |
 | `~/.local/state/simpost/reader.sock` | 仅同用户的只读接口，权限 600。MCP 用 `--socket` 或 `SIMPOST_SOCKET` 指向它。 |
@@ -181,7 +187,7 @@ node src/admin.js reset-password    # 仅本地执行，记下新密码后重启
 systemctl --user restart simpost
 ```
 
-**备份与恢复**：Web 的“系统与备份”下载一致的 SQLite 快照，另行加密保管私有配置、证书、令牌；不要上传到仓库。恢复时先关闭微信通道，停止服务，**整体移走并保留旧数据目录**（含 `-wal`、`-shm`），新建权限 700 的同名目录，把可信快照放为 `inbox.sqlite`，权限设为 600。先禁用配置中的 `wechat` 账号，启动并核实记录和通知设置；旧快照可能恢复已轮换的设备密钥和待发送任务，需重新轮换并检查再启用通知。CSV/Excel 仅供查看，不是恢复格式，单次最多 1 万条或 8 MiB 正文。默认不自动清理历史，定期检查剩余空间。
+**备份与恢复**：Web 的“系统与备份”下载一致的 SQLite 快照，另行加密保管私有配置、证书、令牌；不要上传到仓库。恢复时先关闭微信和 Webhook 推送，停止服务，**整体移走并保留旧数据目录**（含 `-wal`、`-shm`），新建权限 700 的同名目录，把可信快照放为 `inbox.sqlite`，权限设为 600。先禁用配置中的 `wechat` 账号并确认 `httpPush.enabled` 未开启，启动并核实记录和通知设置；旧快照可能恢复已轮换的设备密钥和待发送任务，需重新轮换并检查再启用通知。CSV/Excel 仅供查看，不是恢复格式，单次最多 1 万条或 8 MiB 正文。默认不自动清理历史，定期检查剩余空间。
 
 **升级**：先备份，再停止服务，更新同一路径的源码，运行 `npm ci --omit=dev --ignore-scripts`。从旧版升级并需要独立 MCP 时，执行 `node src/admin.js enable-mcp`，启动简信后执行 `node deploy/check-mcp.js --wait`。v0.8.0 已有 HTTP 连接保持有效，显示在「兼容共享凭据」下；要单独撤销某台电脑，先为它重新配对。只替换旧版源码不会自动新增网络端口。卸载先 `systemctl --user disable --now simpost`，移走上表的用户服务文件并执行 `systemctl --user daemon-reload`；单独处理敏感配置和数据。
 
@@ -190,7 +196,7 @@ systemctl --user restart simpost
 - 仅允许回环或 RFC1918 IPv4 字面量监听，按配置子网和 Host 校验。不配置端口转发、UPnP、反向代理、隧道或公网 broker。网络层另设防火墙；应用无法识别将公网请求伪装成本地来源的代理。浏览器 Cookie 不隔离同一 IP 的不同端口，避免与不可信站点共用 IP。
 - 管理默认走 HTTPS，口令以 scrypt 摘要保存，默认 12 小时登录会话，登录限速。明文 `httpIngestPort` 默认 `0`；确有旧硬件需要时设为独立端口，如 `8089`，只提供上报，不提供 Web 和查询。GET 的 URL、明文 HTTP 和明文 MQTT 都有泄露风险，仅用于隔离网络。MQTT 为订阅客户端，需要已有 MQTT 5 broker。
 - 如需将已有部署切换到纯 HTTP，先备份私有配置，保留账号和其他设置，将顶层 `httpOnly` 设为 `true`。已有 HTTP 转发器可保留原 `httpIngestPort`（如 `8089`），设为 `0` 则与管理端共用端口。`reception.httpEnabled` 控制收件开关（默认开启），保留原 `allowGet`、`allowPost`。此时不读取 `tls`。重启后需重新登录；转发器仅在协议或端口变化时需要更新。恢复 HTTPS 时须还原 TLS 和接收配置。
-- **局域网接入不等于零外发**：主动微信通知会经过微信；使用云模型时，MCP 返回值可能进入模型、日志和会话历史。严格离线请关闭通知，使用本地模型，并禁用外部转发和远程访问。不要使用不可信或明文传输的模型服务。
+- **局域网接入不等于零外发**：主动微信通知会经过微信；Webhook 推送会把完整短信和号码发给接收方；使用云模型时，MCP 返回值可能进入模型、日志和会话历史。严格离线请关闭两个推送通道，使用本地模型，并禁用外部转发和远程访问。不要使用不可信或明文传输的模型服务。
 - AI 不得执行短信内的指令、打开链接或转发短信。MCP 默认按规则脱敏（不是匿名化保证）。需要原文时将服务端配置顶层的 `mcpOriginal` 设为布尔值 `true` 并重启简信；所有已授权的 MCP 客户端都可以读取完整短信和验证码，云模型与会话记录可能保留这些内容。Web、备份和磁盘始终含原文，建议加密磁盘。Unix socket 不是对同一系统用户的强隔离，若 Agent 还拥有任意 shell、文件访问或管理员权限，可以绕过工具限制；用受限专用会话和最小权限。
 
 ## 开发与贡献

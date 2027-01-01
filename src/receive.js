@@ -59,7 +59,7 @@ function eventLog(store, demo) {
     const known = deviceId && store.getDevice(deviceId)
     logs.unshift({ at, channel, method, format, deviceId: known ? deviceId : null,
       result: error ? 'error' : result.duplicate ? 'duplicate' : 'ok',
-      detail: error || (result.duplicate ? '重复短信，未重复写入' : '已保存到收件箱'),
+      detail: error || (result.pending ? '已暂存长短信分段，等待拼接' : result.duplicate ? '重复短信，未重复写入' : '已保存到收件箱'),
       fields: fields || (result ? ['sender', 'content', 'sim', 'receivedAt'] : []), messageId: result?.id ?? null })
     if (logs.length > 100) logs.pop()
   }

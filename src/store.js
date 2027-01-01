@@ -2,8 +2,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { classify, redact, maskSender } from './classify.js'
 import { createNotifier, defaults, validateSettings } from './notify.js'
+import { createPush } from './push.js'
 import { validateMapping } from './ingest.js'
 import { deviceKeys } from './device-keys.js'
+import { createAssembler } from './segments.js'
 
 export function check(condition, message = '请求参数无效', status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status })
@@ -90,7 +92,7 @@ function safeMessage(row) {
     sender: maskSender(row.sender), content: redact(row.content, row.category) }
 }
 
-export function openStore(filename, config, changed = () => {}) {
+export function openStore(filename, config, changed = () => {}, persist = null) {
   // The MCP caller cannot switch the server's disclosure policy via tool arguments.
   const mcpOriginal = config.mcpOriginal === true
   const db = new DatabaseSync(filename)
@@ -116,6 +118,7 @@ export function openStore(filename, config, changed = () => {}) {
     CREATE INDEX IF NOT EXISTS msg_category ON messages(category,receivedAt DESC);
     CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS extraction(id INTEGER PRIMARY KEY CHECK(id=1), rules TEXT NOT NULL);`)
+  const assembler = createAssembler(db)
   db.function('masked', s => maskSender(s))
   db.function('redacted', (s, category) => redact(s, category))
   db.function('safeLabel', safeLabel)
@@ -126,6 +129,7 @@ export function openStore(filename, config, changed = () => {}) {
     db.exec('ALTER TABLE devices ADD COLUMN sealedToken BLOB')
   }
   const notifier = createNotifier({ db, config: config.wechat, timezone: config.timezone })
+  const push = createPush({ db, initial: config.httpPush, timezone: config.timezone, persist, changed })
   let rules = JSON.parse(one('SELECT rules FROM extraction')?.rules || '[]')
   function saveRules(input) {
     check(Array.isArray(input) && input.length <= 12, '最多保存 12 条提取规则')
@@ -202,20 +206,29 @@ export function openStore(filename, config, changed = () => {}) {
     changed()
     return action === 'update' ? { ...getDevice(id), ...simSettings(id) } : { id, token }
   }
-  function accept(deviceId, token, { sim = 'sim1', sender, content, receivedAt = Date.now(), externalId = '' }) {
+  function accept(deviceId, token, { sim = 'sim1', sender, content, receivedAt = Date.now(), externalId = '', multipart }) {
     const dev = one('SELECT enabled,tokenHash FROM devices WHERE id=?', deviceId)
     check(dev?.enabled && text(token, 256) && timingSafeEqual(dev.tokenHash, hash(token)), '设备或密钥无效', 401)
     const now = Date.now()
-    check(text(sim, 64) && text(sender, 96) && text(content, 8192) && (externalId === '' || text(externalId, 128)), '短信字段无效')
+    const validBody = multipart ? typeof content === 'string' && content.length && content.length <= 8192 && !content.includes('\0') && content.isWellFormed() : text(content, 8192)
+    check(text(sim, 64) && text(sender, 96) && validBody && (externalId === '' || text(externalId, 128)), '短信字段无效')
     check(Number.isSafeInteger(receivedAt) && receivedAt >= Date.UTC(2000, 0) && receivedAt <= now + 86400000, '短信时间超出范围')
-    const fingerprint = externalId ? null : hash(JSON.stringify([deviceId, sim, sender, content]))
     let id, duplicate
     db.exec('BEGIN IMMEDIATE')
     try {
+      run('UPDATE devices SET lastSeen=? WHERE id=?', now, deviceId)
+      if (multipart) {
+        const result = assembler.append({ deviceId, sim, sender, content, receivedAt, multipart })
+        if (result.pending) {
+          db.exec('COMMIT')
+          return { success: true, code: 200, id: null, ...result }
+        }
+        ;({ content, receivedAt, externalId } = result)
+      }
+      const fingerprint = externalId ? null : hash(JSON.stringify([deviceId, sim, sender, content]))
       const prior = externalId
         ? one('SELECT id FROM messages WHERE deviceId=? AND sim=? AND externalId=?', deviceId, sim, externalId)
         : one('SELECT id FROM messages WHERE fingerprint=? AND ingested>=?', fingerprint, now - 120000)
-      run('UPDATE devices SET lastSeen=? WHERE id=?', now, deviceId)
       duplicate = !!prior
       if (duplicate) id = prior.id
       else {
@@ -225,13 +238,14 @@ export function openStore(filename, config, changed = () => {}) {
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, deviceId, sim, sender, content, receivedAt, category,
         balance, dataMB, pickupCode, courier, risk, externalId || null, fingerprint, now).lastInsertRowid
         notifier.enqueue({ id, deviceId, sim, sender, content, receivedAt, isRead: 0, starred: 0, ...info }, settings)
+        push.enqueue(id, deviceId, sim, receivedAt)
       }
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
-    if (!duplicate) changed()
+    if (!duplicate) { push.wake(); changed() }
     return { success: true, code: 200, id, duplicate }
   }
 
@@ -310,7 +324,7 @@ export function openStore(filename, config, changed = () => {}) {
           balance: null, balanceAt: null, dataMB: null, dataAt: null })
       }
     }
-    return { ...stats({}), devices: inventory, cards: visible, settings, rules, mcpOriginal, notify: notifier.status(),
+    return { ...stats({}), devices: inventory, cards: visible, settings, rules, mcpOriginal, notify: notifier.status(), httpPush: push.status(),
       recentParcels: list({ category: 'parcel', limit: 6 }).items }
   }
   function query(tool, f) {
@@ -334,5 +348,6 @@ export function openStore(filename, config, changed = () => {}) {
     }
   }
   return { db, device, devices, getDevice, webhookKey, accept, list, summary, query, getMessage, editMessage, readAll, saveSettings, saveRules, exportRows, notifyStatus: notifier.status,
-    tick: () => notifier.tick(settings), async close() { await notifier.close(); db.close() } }
+    push, tick() { assembler.expire(); return notifier.tick(settings) },
+    async close() { await Promise.all([push.close(), notifier.close()]); db.close() } }
 }

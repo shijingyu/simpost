@@ -1,6 +1,7 @@
 import { builtins } from './fields.js';
 import { mountReceive, webhookGuide } from './receive.js';
 import { mountSend } from './send.js';
+import { mountPush } from './push.js';
 import { mountMcp } from './mcp.js';
 
 // Everything displayed from the server is a text node or a form value, never HTML.
@@ -84,9 +85,9 @@ const panel = (...children) => el('section', {class: 'panel'}, ...children);
 const panelHead = (title, ...actions) => div('panel-head', el('h2', {}, title), ...actions);
 
 const categories = new Map(Object.entries({telecom: '运营商', parcel: '快递', otp: '验证码', bank: '银行', ad: '广告', risk: '风险', other: '其他'}));
-const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '微信通知'], ['mcp', 'AI与MCP'], ['server', '系统与备份'] ];
+const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '信息推送'], ['mcp', 'AI与MCP'], ['server', '系统与备份'] ];
 const pageSize = 30;
-let summary, source, toastTimer, searchTimer, fallbackTimer, unmountMcp;
+let summary, source, toastTimer, searchTimer, fallbackTimer, unmountMcp, pushPage;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
 const count = n => n.toLocaleString('zh-CN');
 const deviceName = id => summary.devices.find(d => d.id === id)?.name || id;
@@ -191,9 +192,13 @@ function confirmAction(title, text, label, action, danger = false) {
     closeDialog();
   });
 }
+function unmountPage() {
+  unmountMcp?.(); unmountMcp = null;
+  pushPage?.dispose(); pushPage = null;
+}
 function showLogin(reason = '') {
   session++; request++;
-  unmountMcp?.(); unmountMcp = null;
+  unmountPage();
   source?.close();
   clearTimeout(searchTimer);
   clearInterval(fallbackTimer);
@@ -261,14 +266,14 @@ function drawNav() {
       if (page !== id) navigate(id);
       else window.scrollTo(0, 0);
     }},
-      icon(id, 20), span('nav-full', name), span('nav-short', ({inbox:'收件', overview:'概览', devices:'设备', receive:'接收', send:'发送', bell:'通知', server:'系统'})[id] || name));
+      icon(id, 20), span('nav-full', name), span('nav-short', ({inbox:'收件', overview:'概览', devices:'设备', receive:'接收', send:'发送', bell:'推送', server:'系统'})[id] || name));
     if (id === 'inbox' && summary.unread) link.append(span('badge', summary.unread > 99 ? '99+' : summary.unread));
     return link;
   }));
 }
 function navigate(next) {
   clearTimeout(searchTimer);
-  unmountMcp?.(); unmountMcp = null;
+  unmountPage();
   request++;
   page = next;
   const title = pages.find(item => item[0] === page)[1];
@@ -611,6 +616,7 @@ function drawPage(initial) {
   if (page === 'bell') {
     if (initial) notifyPage();
     deliveryStatus();
+    pushPage.update(summary.httpPush);
   }
   if (initial && page === 'mcp') mcpPage();
   if (page === 'server') systemPage();
@@ -801,7 +807,7 @@ function notifyPage() {
         '仅匹配「其他」和「广告」短信。最多 20 个，每个不超过 32 个字符。留空则关闭。'))),
     panel(panelHead('发送时间', span('muted', summary.timezone)), div('inset', field('每日汇总时间', value('daily'), '汇总前一天的快递、运营商与风险短信。留空则不汇总。'),
       div('form-grid', field('静默开始', value('quietStart')), field('静默结束', value('quietEnd'))),
-      muted('可跨午夜。所有通知（含风险提醒和每日汇总）延后至静默结束时发送。两个时间均留空则关闭静默。'))),
+      muted('可跨午夜。所有微信通知（含风险提醒和每日汇总）延后至静默结束时发送。两个时间均留空则关闭静默。'))),
     div('settings-footer', el('p', {id: 'settings-error', class: 'error', role: 'alert'}), save));
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -817,15 +823,18 @@ function notifyPage() {
     if (error) return;
     run(save, async () => {
       await api('settings', 'PUT', settings);
+      if (!form.isConnected) return;
       summary.settings = settings;
-      toast('通知设置已保存'); refresh();
+      toast('微信通知设置已保存'); refresh();
     });
   });
   if (demoMode) {
     form.querySelectorAll('input, textarea, button').forEach(item => { item.disabled = true; });
     form.prepend(div('help', '仅供预览，不会连接微信或发送任何消息。'));
   }
-  $('view').replaceChildren(div('settings-grid', form, el('aside', {class: 'panel', id: 'delivery'})));
+  const wechat = div('settings-grid', form, el('aside', {class: 'panel', id: 'delivery'}));
+  pushPage = mountPush($('view'), wechat, {el, div, span, icon, btn, field, input, submit, panel,
+    panelHead, muted, api, confirmAction, time, pill, demoMode});
 }
 
 function backup() {
@@ -867,7 +876,7 @@ function systemPage() {
   const status = !mqtt.enabled ? '未启用' : mqtt.connected ? '已连接' : '未连接';
   const row = (label, text) => div('system-row', span('muted', label), text);
   const previewPanel = panel(panelHead('演示收件箱'), div('inset',
-    muted('48 条虚构短信，2 台设备，4 张 SIM 卡。数据保存在独立内存库，不影响正式短信、MCP 和微信。'),
+    muted('48 条虚构短信，2 台设备，4 张 SIM 卡。数据保存在独立内存库，不影响正式短信、MCP 和信息推送。'),
     demoMode ? btn('重置演示数据', 'refresh', () => confirmAction('重置演示数据？', '所有演示页面共享同一份样例。将恢复初始短信和规则，正式数据不变。', '确认重置', async () => {
       await api('reset', 'POST', {}); toast('演示数据已重置'); navigate('inbox');
     }), 'btn primary') : el('a', {href: '/?demo=1', class: 'btn'}, '打开演示收件箱')));
