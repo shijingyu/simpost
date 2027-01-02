@@ -6,6 +6,8 @@ const MAX_BYTES = 64 * 1024;
 const DEVICE_ID = /^[A-Za-z0-9_-]{1,48}$/;
 const WEBHOOK = /^\/api\/webhook\/sms(?:\/([A-Za-z0-9_-]{1,48}))?\/?$/;
 const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
+const KEY_HEADERS = ['X-Device-Key', 'Device-Key', 'DeviceKey', 'Token', 'X-Token'];
+const KEY_FIELDS = ['token', 'Token', 'deviceKey', 'device_key'];
 const aliases = {
   sender: ['sender', 'from', 'number', 'phone', 'address', 'mobile', 'phoneNumber', 'phone_number', 'from_number', 'send_from', '发件人', '发送方', '来源号码'],
   content: ['content', 'message', 'text', 'body', 'msg', 'sms_body', 'smsBody', '短信内容', '内容'],
@@ -41,7 +43,8 @@ export function validateMapping(mapping) {
   }
   for (const name of Object.keys(aliases)) {
     const secret = normalized.token;
-    if (normalized[name] && (normalized[name].split('.').at(-1) === 'token' || normalized[name] === secret)) fail('密钥不可作为短信字段');
+    const path = normalized[name];
+    if (path && (KEY_FIELDS.includes(path) || path.endsWith('.token') || path === secret)) fail('密钥不可作为短信字段');
     if (secret && aliases[name].includes(secret.replace(/^(?:data|sms)\./, ''))) fail('密钥路径与短信别名冲突');
   }
   return normalized;
@@ -172,13 +175,40 @@ function normalizeMessage(body, query, mapping, sender) {
   };
 }
 
-function ingest(ctx, body, { id, headerId, key, bearer, query = {}, sender }) {
+// Only fixed labels may reach the admin log, never arbitrary headers or field paths.
+function headerKeys(req) {
+  const keys = [];
+  for (const label of KEY_HEADERS) {
+    const name = label.toLowerCase();
+    if (req.headersDistinct?.[name]?.length > 1) keys.push([`${label}（重复）`, null]);
+    else if (req.headers[name] !== undefined) keys.push([label, req.headers[name]]);
+  }
+  const auth = req.headers.authorization;
+  if (auth !== undefined) {
+    const match = /^(Bearer|Token) +([^\s,]+)$/i.exec(auth);
+    if (req.headersDistinct?.authorization?.length > 1) keys.push(['Authorization（重复）', null]);
+    else if (match) keys.push([match[1].toLowerCase() === 'bearer' ? 'Bearer' : 'Authorization: Token', match[2]]);
+    else if (/^[\w-]+$/.test(auth)) keys.push(['Authorization（无前缀）', auth]);
+    else keys.push(['Authorization（格式错误）', null]);
+  }
+  return keys;
+}
+
+function ingest(ctx, body, { id, headerId, req, query = {}, sender }) {
   const deviceId = resolveDeviceId(body, query, id, headerId);
   const device = ctx.getDevice(deviceId);
   if (device?.id !== deviceId) fail('设备或密钥无效', 401);
   const mapping = validateMapping(device.mapping ?? {});
-  const token = single([key, bearer, body.token, query.token,
-    Object.hasOwn(mapping, 'token') ? field(body, mapping.token) : undefined], '设备或密钥无效', 401);
+  const keys = req ? headerKeys(req) : [];
+  const fields = req ? KEY_FIELDS : ['token'];
+  for (const name of fields) if (Object.hasOwn(body, name)) keys.push([`正文 ${name}`, body[name]]);
+  if (query.token !== undefined) keys.push(['网址参数 token', query.token]);
+  if (Object.hasOwn(mapping, 'token') && !fields.includes(mapping.token)) {
+    const mapped = field(body, mapping.token);
+    if (mapped !== undefined) keys.push(['自定义密钥字段', mapped]);
+  }
+  ctx.onAuth?.(keys.map(([label]) => label));
+  const token = single(keys.map(([, value]) => value), '设备或密钥无效', 401);
   if (!token || token.length > 256 || /[\s,]/.test(token)) fail('设备或密钥无效', 401);
   return ctx.accept(deviceId, token, normalizeMessage(body, query, mapping, sender));
 }
@@ -215,9 +245,6 @@ export async function httpIngest(req, url, ctx) {
   const match = WEBHOOK.exec(url.pathname);
   if (!match) fail('接收地址无效', 404);
   const headers = req.headers;
-  if (req.headersDistinct?.authorization?.length > 1) fail('设备或密钥无效', 401);
-  const bearer = /^Bearer +([^\s,]+)$/i.exec(headers.authorization ?? '')?.[1];
-  if (headers.authorization !== undefined && !bearer) fail('需要 Bearer 认证', 401);
   const query = params(url.searchParams);
   let input = { body: {} };
   if (req.method === 'POST') {
@@ -225,7 +252,7 @@ export async function httpIngest(req, url, ctx) {
     finally { if (!req.readableEnded) req.resume(); }
   } else if (Number(headers['content-length']) > 0 || headers['transfer-encoding']) fail('GET 只接受查询参数');
   return ingest(ctx, input.body, {
-    id: match[1], headerId: headers['x-device-id'], key: headers['x-device-key'], bearer, query,
+    id: match[1], headerId: headers['x-device-id'], req, query,
     sender: headers['x-sender'] ?? (input.plain ? '未知发件人' : undefined),
   });
 }

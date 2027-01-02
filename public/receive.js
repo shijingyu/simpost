@@ -67,7 +67,7 @@ export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly
       if (token) parts.push(code('请求头', `X-Device-Key: ${token}${format === 'get' ? '' : `\nContent-Type: ${contentType[format]}`}`));
       if (format !== 'get') parts.push(code('请求体', data));
     }
-    parts.push(div('split', el('small', {}, '将示例值换成转发器变量。密钥仅放在请求头，请勿分享截图。'),
+    parts.push(div('split', el('small', {}, '将示例值换成转发器变量。请勿分享密钥截图或将密钥放进网址。'),
       trySample ? btn('试试解析', 'arrow', () => trySample(format, sim), 'link') : null));
     blocks.replaceChildren(...parts);
   }
@@ -79,7 +79,8 @@ export function webhookGuide(ui, device, settings, {token, trySample, sampleOnly
   }
   function showKey() {
     keyState.replaceChildren(...(mock ? [el('small', {}, '演示密钥，仅用于查看示例，不能上报短信。')] : []),
-      code('设备密钥 · DEVICE_KEY', token));
+      code('设备密钥 · DEVICE_KEY', token),
+      el('small', {}, '转发器只有「Token / Device Key」输入框？只复制上方密钥，不要加 X-Device-Key: 或 Bearer 前缀。'));
     draw();
   }
   async function loadKey() {
@@ -452,6 +453,7 @@ export function mountReceive(ui) {
       }));
       modal('接收详情', [div('split', el('h3', {}, name(log)), outcome(log)), line('接收时间', date(log.at)),
         line('设备 ID', log.deviceId), line('通道', `${log.channel} · ${log.method}`), line('格式', log.format),
+        log.authSources ? line('密钥来源', log.authSources.join('、') || '未识别到密钥') : null,
         line('字段名', log.fields.join('、')), line('消息编号', log.messageId), div('message-text', log.detail || outcomes[log.result])],
       [log.messageId ? show : null, btn('完成', 'check', closeDialog, 'btn primary')]);
     }

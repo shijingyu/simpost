@@ -55,9 +55,9 @@ function validate(value, adminPort, httpOnly) {
 // Logs have a fixed shape. No URLs, headers, raw payloads, unknown IDs or broker diagnostics.
 function eventLog(store, demo) {
   const logs = []
-  function record({ channel, method, format, deviceId, result, error, fields, at = Date.now() }) {
+  function record({ channel, method, format, deviceId, result, error, fields, authSources, at = Date.now() }) {
     const known = deviceId && store.getDevice(deviceId)
-    logs.unshift({ at, channel, method, format, deviceId: known ? deviceId : null,
+    logs.unshift({ at, channel, method, format, authSources, deviceId: known ? deviceId : null,
       result: error ? 'error' : result.duplicate ? 'duplicate' : 'ok',
       detail: error || (result.pending ? '已暂存长短信分段，等待拼接' : result.duplicate ? '重复短信，未重复写入' : '已保存到收件箱'),
       fields: fields || (result ? ['sender', 'content', 'sim', 'receivedAt'] : []), messageId: result?.id ?? null })
@@ -182,11 +182,15 @@ export function createReceiver({ store, config = {}, adminPort, bind, persist, d
       check(!demo && !stopped && (secure ? settings.httpsEnabled && req.socket.localPort === settings.httpsPort
         : settings.httpEnabled && req.socket.localPort === settings.httpPort), '该地址未开启短信接收', 404)
       check(req.method === 'GET' ? settings.allowGet : req.method === 'POST' && settings.allowPost, '未启用此请求方式', 405)
-      const result = await httpIngest(req, url, { getDevice: store.getDevice, accept(id, token, message) {
-        item.deviceId = id
-        item.fields = Object.keys(message).filter(k => message[k] !== '')
-        return store.accept(id, token, message)
-      } })
+      const result = await httpIngest(req, url, {
+        getDevice: store.getDevice,
+        onAuth(labels) { item.authSources = labels },
+        accept(id, token, message) {
+          item.deviceId = id
+          item.fields = Object.keys(message).filter(k => message[k] !== '')
+          return store.accept(id, token, message)
+        }
+      })
       record({ ...item, result })
       return result
     } catch (e) {

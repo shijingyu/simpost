@@ -80,7 +80,7 @@ function guide(d, token, host, r, index) {
   }
   return `<h1>Webhook 接入示例</h1><section><h2>${esc(d.name)}</h2><p>设备 ID：${esc(d.id)} · ${get ? 'GET' : 'POST + JSON'}</p>
     ${d.enabled ? '' : '<p class="warn">设备已停用，请在编辑设备中启用。</p>'}
-    <p>复制按钮不可用时，长按文本 → 全选 → 复制。密钥只填入请求头，勿分享截图。</p>
+    <p>转发器只有「Token / Device Key」输入框时，只复制设备密钥，不加前缀。复制按钮不可用时，长按文本 → 全选 → 复制。请勿分享密钥截图。</p>
     ${addresses.join('') || '<p class="warn">尚未开启 Webhook，请在完整版的接收设置中启用。</p>'}
     ${token ? copy('设备密钥', token) + copy('请求头', `X-Device-Key: ${token}${get ? '' : '\nContent-Type: application/json'}`, 4) :
       `<p class="warn">没有可显示的密钥副本。可从转发器补录原密钥，不会重置或中断收件。</p>
