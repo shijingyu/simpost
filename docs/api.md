@@ -65,6 +65,7 @@
 | `POST /api/push/test` | `{revision,id}`，明文 HTTP 需另传 `confirmPlain:true`。只对该通道的已保存地址发送模拟数据，返回 `{ok,statusCode,error}`，无 HTTP 响应时 `statusCode:null`。每 IP 每分钟最多 10 次。 |
 
 - `webhook`（新增时默认）：`url,headerName?,headerValue?`；仅地址、头名均未变时沿用头值，传空字符串清除。展示 `headerName,headerSet`。
+- `wecom`：`url` 为完整的 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=KEY`，不接受额外参数、自定义请求头或其他平台凭据。查询只显示 `origin`，编辑省略 `url` 沿用原地址。测试和正式投递均要求 HTTP 2xx 且 `errcode` 为数字 `0`。[企业微信群机器人说明](webhook-push.md#企业微信群机器人)
 - `pushplus`：`token,topic?`，不允许指定 URL；空 `topic` 为个人，按 Token 和群组组合去重。展示 `tokenSet,topic`。
 - `feishu`：`url,secret?,keyword?`，仅限飞书官方 v2 群机器人地址；换址不沿用密钥，传空字符串清除签名或关键词。展示 `secretSet,keyword`。
 

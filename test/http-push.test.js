@@ -195,6 +195,7 @@ test('平台管理：固定 HTTPS 目标，隔离凭据，拒绝旧客户端误�
   const url = `https://open.feishu.cn/open-apis/bot/v2/hook/${hook}`
   const plus = { name: '个人', enabled: false, type: 'pushplus', token }
   const bot = { name: '通知群', enabled: false, type: 'feishu', url, secret }
+  const key = randomUUID(), wecom = { name: '企业群', enabled: false, type: 'wecom', url: `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${key}` }
   let state = await api('push')
   const add = (data, status) => api('push', 'POST', { ...data, revision: state.revision }, status)
   for (const invalid of [{ ...plus, type: 'unknown' }, { ...plus, url }, { ...plus, headerValue: token },
@@ -202,14 +203,22 @@ test('平台管理：固定 HTTPS 目标，隔离凭据，拒绝旧客户端误�
     ...[url.replace('https:', 'http:'), url.replace('.cn/', '.cn.example.org/'), url + '?key=x', url + '/../x',
       url.replace('open.feishu.cn', 'open.feishu.cn@localhost')].map(bad => ({ ...bot, url: bad }))]) await add(invalid, 400)
   assert.equal(read().httpPush, undefined)
+  for (const bad of ['', url, wecom.url.replace('https:', 'http:'), wecom.url.replace('.com/', '.com.attacker.invalid/'),
+    wecom.url.replace('.com/', '.com@localhost/'), wecom.url.replace('/send?', '/other?'), wecom.url.replace(key, ''),
+    wecom.url + '&key=x', wecom.url + '#fragment', wecom.url + '%0a']) await add({ ...wecom, url: bad }, 400)
+  for (const extra of [{ token }, { headerName: 'x-key' }, { secret }, { keyword: 'x' }, { enabled: true }]) await add({ ...wecom, ...extra }, 400)
   state = await add(plus)
   await api('push', 'PUT', { revision: state.revision, url: '', enabled: false }, 409)
   state = await add(bot)
+  state = await add(wecom)
+  assert.equal(state.channels[2].origin, 'https://qyapi.weixin.qq.com')
+  await add({ ...wecom, name: '重复群' }, 409)
+  await api('push', 'PUT', { ...wecom, revision: state.revision, id: state.channels[1].id }, 400)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   await restart(); assert.deepEqual(await api('push'), state)
   const bytes = Buffer.from(await (await request('backup')).arrayBuffer())
-  for (const key of [token, secret, hook]) {
-    assert.ok(!JSON.stringify(state).includes(key)); assert.ok(!bytes.includes(key))
+  for (const credential of [token, secret, hook, key]) {
+    assert.ok(!JSON.stringify(state).includes(credential)); assert.ok(!bytes.includes(credential))
   }
   const id = state.channels[1].id
   const cleared = await api('push', 'PUT', { revision: state.revision, id, enabled: false, secret: '' })

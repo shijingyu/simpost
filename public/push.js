@@ -2,10 +2,12 @@
 export function mountPush(root, wechat, ui) {
   const {el, div, span, icon, btn, field, input, submit, panel, muted, api,
     confirmAction, time, pill, demoMode} = ui;
-  const providers = {wechat: '微信通知', webhook: 'Webhook 推送', pushplus: 'PushPlus', feishu: '飞书机器人'};
-  const symbols = {wechat: 'bell', webhook: 'code', pushplus: 'pushplus', feishu: 'send'};
+  const providers = {wechat: '微信通知', webhook: 'Webhook 推送', wecom: '企业微信群机器人', pushplus: 'PushPlus', feishu: '飞书机器人'};
+  const symbols = {wechat: 'bell', webhook: 'code', wecom: 'wecom', pushplus: 'pushplus', feishu: 'send'};
+  const compact = {wechat: '微信通知', webhook: 'Webhook', wecom: '企业微信', pushplus: 'PushPlus', feishu: '飞书'};
   const buttons = Object.entries(providers).map(([key, label]) => {
-    const button = btn(label, symbols[key], () => select(key), 'tab');
+    const button = btn([span('push-full', label), span('push-short', compact[key])], symbols[key], () => select(key), 'tab');
+    button.setAttribute('aria-label', label);
     button.dataset.provider = key;
     return button;
   });
@@ -17,7 +19,8 @@ export function mountPush(root, wechat, ui) {
   const plainRisk = 'HTTP 会明文传输地址、短信和密钥，仅限可信内网。';
   const risk = '将推送设备信息、发件人、本机号码和所有新短信原文，包括验证码和银行短信。';
   const groupRisk = '群内所有成员都能看到短信和验证码。';
-  const riskFor = (type, topic) => risk + (type === 'feishu' || (type === 'pushplus' && topic) ? groupRisk : '');
+  const riskFor = (type, topic) => risk + (type === 'wecom' || type === 'feishu' || (type === 'pushplus' && topic) ? groupRisk : '');
+  const wecomPrefix = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=';
   const feishuPrefix = 'https://open.feishu.cn/open-apis/bot/v2/hook/';
   const resetNotice = '将取消本通道待推送任务（含重试）并重置统计，其他通道不受影响。';
   const reason = error => error instanceof TypeError ? '连接失败，请检查网络后重试' : error.message;
@@ -91,6 +94,9 @@ export function mountPush(root, wechat, ui) {
   const guides = {
     webhook: [muted('请在 5 秒内返回 HTTP 2xx，并按 id 去重。'),
       el('details', {}, el('summary', {}, '查看 JSON 示例'), el('pre', {}, JSON.stringify(sample, null, 2)))],
+    wecom: [muted('从企业微信群机器人设置中复制完整 Webhook 地址，保留末尾的 key。先保存为停用，测试并在群里确认后再启用。'),
+      muted('只有企业微信返回 errcode=0 才算成功。正文和发件人等信息合计超过 2048 字节时不发送，也不截断。'),
+      muted('同一地址不能重复添加。如果已填入「Webhook 推送」，请核对后删除对应旧通道，或改用新的机器人地址。')],
     pushplus: [muted('填写 Token，群组编码留空默认发给自己。发到群组时，所有成员都能看到短信和验证码。'),
       muted('code=200 表示平台已受理，不代表送达。账号受限（code=900）时不重试。')],
     feishu: [muted('从飞书群的自定义机器人复制 Webhook 地址。若开启了签名或关键词校验，请填写相应设置。'),
@@ -112,7 +118,7 @@ export function mountPush(root, wechat, ui) {
     if (provider === key && saved) return;
     if (editing) {
       // Drafts never leave this page. Keep the fields separate, even for the
-      // two providers that both accept a URL. Never cache a revealed URL state.
+      // providers that accept a URL. Never cache a revealed URL state.
       const fields = [...form.querySelectorAll('input')].map(node => {
         const prop = node.type === 'checkbox' ? 'checked' : 'value';
         return [node, prop, node[prop]];
@@ -120,7 +126,7 @@ export function mountPush(root, wechat, ui) {
       drafts.set(provider, {id: editing.id, fields});
     }
     provider = key;
-    listTitle.textContent = {webhook: 'Webhook 通道', pushplus: 'PushPlus 通道', feishu: '飞书机器人通道'}[key];
+    listTitle.textContent = {webhook: 'Webhook 通道', wecom: '企业微信群机器人', pushplus: 'PushPlus 通道', feishu: '飞书机器人通道'}[key];
     guide.replaceChildren(el('h3', {}, '接收说明'), ...guides[key],
       muted('新短信会发给所有已启用的推送通道，不补发历史短信。微信通知规则和静默时段不影响这些通道。'),
       muted('各通道独立重试，间隔为 10 秒、60 秒和 300 秒。'));
@@ -166,12 +172,14 @@ export function mountPush(root, wechat, ui) {
     const group = currentChannels(), active = group.filter(ch => ch.enabled).length;
     status.replaceChildren(div('split', el('h3', {}, '推送概览'), pill(`已启用 ${active} / ${group.length}`, !!active)),
       muted('测试仅向选中的通道发送一条模拟短信，不重试、不计入统计。'),
-      el('small', {}, `Webhook、PushPlus 和飞书共用 ${saved.maxChannels} 个名额，已使用 ${saved.channels.length} 个。`));
+      el('small', {}, `Webhook、企业微信、PushPlus 和飞书共用 ${saved.maxChannels} 个名额，已使用 ${saved.channels.length} 个。`));
   }
   const badge = ch => pill(ch.enabled ? '已启用' : '已停用', ch.enabled);
   function origin(ch) {
     let detail;
-    if (ch.type === 'pushplus') {
+    if (ch.type === 'wecom') {
+      detail = '群机器人 · 地址密钥已隐藏';
+    } else if (ch.type === 'pushplus') {
       detail = `${ch.topic ? `群组：${ch.topic}` : '仅发给自己'} · ${ch.tokenSet ? '已设置 Token' : '未设置 Token'}`;
     } else if (ch.type === 'feishu') {
       detail = `${ch.keyword ? `关键词：${ch.keyword}` : '未设置关键词'} · ${ch.secretSet ? '已设置签名密钥' : '未设置签名密钥'}`;
@@ -214,7 +222,9 @@ export function mountPush(root, wechat, ui) {
       const code = response.statusCode ? `HTTP ${response.statusCode}` : '';
       const detail = response.error && response.error !== code ? response.error : '';
       result.error = !response.ok;
-      const success = ch.type === 'pushplus' ? '测试成功：PushPlus 仅受理，不代表送达' : '测试成功';
+      const success = ch.type === 'wecom' ? '测试成功：企业微信已受理（errcode=0），请在群里确认' :
+        ch.type === 'pushplus' ? '测试成功：PushPlus 仅受理，不代表送达' :
+        ch.type === 'webhook' && ch.origin === 'https://qyapi.weixin.qq.com' ? '仅确认 HTTP 连通，群机器人请使用「企业微信群机器人」通道' : '测试成功';
       result.message = [response.ok ? success : '测试失败', code, detail].filter(Boolean).join(' · ');
     } catch (error) {
       if (error.name !== 'AbortError') {
@@ -248,6 +258,7 @@ export function mountPush(root, wechat, ui) {
   }
   function configureFields(ch) {
     clearCredentials();
+    const wecom = provider === 'wecom';
     const webhook = provider === 'webhook', pushplus = provider === 'pushplus', feishu = provider === 'feishu';
     address.hidden = pushplus;
     headers.hidden = !webhook;
@@ -256,10 +267,14 @@ export function mountPush(root, wechat, ui) {
     feishuFields.hidden = !feishu;
     removeSecret.hidden = !feishu || !ch.secretSet;
     url.required = !pushplus && !ch.id;
-    url.placeholder = ch.id ? '留空沿用已保存的地址' : feishu ? `${feishuPrefix}…` : 'https://example.com/sms';
-    addressHint.textContent = feishu ? `仅支持飞书自定义机器人的地址：${feishuPrefix}…` :
+    url.placeholder = ch.id ? '留空沿用已保存的地址' : wecom ? '粘贴完整的群机器人 Webhook 地址' : feishu ? `${feishuPrefix}…` : 'https://example.com/sms';
+    addressHint.textContent = wecom ? `地址格式：${wecomPrefix}…　请勿分享密钥。` :
+      feishu ? `仅支持飞书自定义机器人的地址：${feishuPrefix}…` :
       '地址不可重复，可包含路径和查询参数。推荐 HTTPS，明文 HTTP 仅限本机或私有 IPv4 地址。';
-    if (feishu) {
+    if (wecom) {
+      url.pattern = 'https://qyapi\\.weixin\\.qq\\.com/cgi-bin/webhook/send\\?key=[a-zA-Z0-9_\\-]{1,256}';
+      url.title = `请填写完整的企业微信群机器人地址：${wecomPrefix}…`;
+    } else if (feishu) {
       url.pattern = 'https://open\\.feishu\\.cn/open-apis/bot/v2/hook/[a-zA-Z0-9_\\-]+';
       url.title = `请填写完整的飞书机器人地址：${feishuPrefix}…`;
     } else {
@@ -273,7 +288,7 @@ export function mountPush(root, wechat, ui) {
     token.placeholder = ch.tokenSet ? '留空沿用已保存的 Token' : '请输入 Token';
     topic.value = ch.topic || '';
     keyword.value = ch.keyword || '';
-    const config = webhook ? '地址、请求头' : pushplus ? 'Token、群组编码' : '地址、签名密钥、关键词';
+    const config = webhook ? '地址、请求头' : wecom ? '地址' : pushplus ? 'Token、群组编码' : '地址、签名密钥、关键词';
     unsaved.textContent = `更改${config}或启用状态${resetNotice}仅改名保留任务与统计。`;
     unsaved.hidden = !ch.id;
   }
@@ -352,8 +367,8 @@ export function mountPush(root, wechat, ui) {
         if (clearSecret.checked) data.secret = '';
         else if (signingKey.value.trim()) data.secret = signingKey.value.trim();
         data.keyword = keyword.value.trim();
-      } else if (clearHeader.checked) data.headerValue = '';
-      else if (headerValue.value) {
+      } else if (data.type === 'webhook' && clearHeader.checked) data.headerValue = '';
+      else if (data.type === 'webhook' && headerValue.value) {
         data.headerName = headerName.value;
         data.headerValue = headerValue.value;
       }
@@ -376,6 +391,7 @@ export function mountPush(root, wechat, ui) {
     try {
       const result = demoMode ? {maxChannels: 16, channels: [
         {id: 'a', type: 'webhook', name: '家庭提醒', origin: 'https://example.com', enabled: true, headerSet: true, headerName: defaultName},
+        {id: 'd', type: 'wecom', name: '企业微信通知群', origin: 'https://qyapi.weixin.qq.com', enabled: false},
         {id: 'b', type: 'pushplus', name: '个人通知', origin: 'https://www.pushplus.plus', enabled: true, tokenSet: true, topic: ''},
         {id: 'c', type: 'feishu', name: '值班群', origin: 'https://open.feishu.cn', enabled: false, secretSet: true, keyword: '简信'},
       ]} : await api('push', method, data && {revision: saved.revision, ...data});

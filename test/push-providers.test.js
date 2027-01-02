@@ -15,12 +15,13 @@ const pushURL = 'https://www.pushplus.plus/send'
 const hook = () => `https://open.feishu.cn/open-apis/bot/v2/hook/${randomUUID()}`
 const plus = { ...enable, name: '群组', type: 'pushplus', token: randomUUID().replaceAll('-', ''), topic: 'team7' }
 const bot = { ...enable, name: '机器人', type: 'feishu', url: hook(), secret: randomUUID().replaceAll('-', ''), keyword: '收件提醒' }
+const wecom = { ...enable, name: '企业群', type: 'wecom', url: `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${randomUUID()}` }
 const sms = { sim: 'sim37', sender: '10690123456', content: '【通知】请查收 📬' }
 
-async function fixture(t) {
+async function fixture(t, httpPush) {
   const base = join(realpathSync(tmpdir()), 'sp-providers-'), dir = mkdtempSync(base)
-  const config = { timezone: 'Asia/Shanghai' }, hits = [], replies = new Map()
-  const hidden = [plus.token, bot.secret, '/open-apis/bot/v2/hook/', bot.url.split('/').at(-1), 'private-response', sms.content]
+  const config = { timezone: 'Asia/Shanghai', httpPush }, hits = [], replies = new Map()
+  const hidden = [plus.token, bot.secret, '/open-apis/bot/v2/hook/', bot.url.split('/').at(-1), wecom.url.split('=')[1], 'private-response', sms.content]
   let store
   t.after(async () => {
     await store?.close()
@@ -55,7 +56,7 @@ async function fixture(t) {
     store.push.start()
   }
   await restart()
-  const { token } = store.device('create', 'relay-box', { name: '测试设备' })
+  const { token } = store.device('create', 'relay-box', { name: '测试设备', sims: [{ sim: 'sim1', phone: '+12025550101' }] })
   function publicResult(value) {
     const json = JSON.stringify(value)
     for (const text of hidden) assert.ok(!json.includes(text), '不应回显凭据、短信或平台响应')
@@ -189,4 +190,70 @@ test('群通知：短信不能触发飞书 @所有人；平台限额与超长消
   assert.equal(f.stat(a).sent, 1); assert.ok(f.hits.at(-1).data.content.endsWith(long))
   await f.advance(600000)
   assert.equal(f.hits.length, 3); assert.equal(f.summary().pending, 0)
+})
+
+test('企业微信：停用也可单独测试，HTTP 成功仍须数字 errcode=0，不回显平台原文', async t => {
+  const f = await fixture(t), id = await f.add({ ...wecom, enabled: false })
+  await f.add(bot)
+  await f.restart()
+  const before = await f.view()
+  for (const [status, data, ok] of [[200, { errcode: 0 }, true], [503, { errcode: 0 }, false],
+    [200, { code: 0 }, false], [200, { errcode: '0' }, false], [200, { errcode: -1, code: 0 }, false],
+    [200, { errcode: 93000, errmsg: wecom.url }, false], [200, 'not-json', false],
+    [200, { errcode: 0, errmsg: 'a'.repeat(17000) }, false]]) {
+    f.respond(wecom.url, data, status)
+    const result = await f.probe(id)
+    assert.equal(result.ok, ok); assert.equal(result.statusCode, status)
+    if (data.errcode === 93000) assert.match(result.error, /企业微信 93000/)
+  }
+  assert.equal(f.hits.length, 8)
+  for (const { method, url, data } of f.hits) {
+    assert.equal(method, 'POST'); assert.equal(url, wecom.url)
+    assert.deepEqual(data, { msgtype: 'text', text: { content: data.text.content } })
+    assert.match(data.text.content, /simpost-test/); assert.match(data.text.content, /测试短信/)
+    assert.ok(!data.text.content.includes(wecom.url))
+  }
+  assert.deepEqual(await f.view(), before)
+})
+
+test('企业微信：保护群成员免受 @，匹配卡槽号码，重启后只重试失败的群', async t => {
+  const f = await fixture(t), id = await f.add(wecom)
+  const other = wecom.url + 'b', second = await f.add({ ...wecom, name: '第二群', url: other })
+  f.respond(wecom.url, { errcode: 45009 }); f.respond(other, { errcode: 0 })
+  f.accept({ ...sms, sim: '1', content: '<@all> 测试\n<@member> 你好 📬' }); await f.advance(1)
+  assert.equal(f.stat(second).sent, 1); assert.equal(f.stat(id).pending, 1); assert.match(f.stat(id).lastError, /45009/)
+  const { content } = f.hits[0].data.text
+  for (const part of [sms.sender, '+12025550101', 'relay-box', '卡槽 1', '接收时间', '你好 📬']) assert.ok(content.includes(part))
+  assert.doesNotMatch(content, /<@/)
+  await f.request('PUT', { ...enable, id, name: '群改名' }); await f.restart()
+  f.respond(wecom.url, { errcode: 0 }); await f.advance(10000)
+  assert.equal(f.hits.length, 3); assert.equal(f.hits[2].url, wecom.url); assert.equal(f.hits[2].data.text.content, content)
+  assert.equal(f.summary().sent, 2)
+})
+
+test('企业微信：按文本 UTF-8 字节检查上限，超长和无效机器人不反复发送', async t => {
+  const f = await fixture(t), id = await f.add(wecom)
+  // Fix the timestamp so the optional millisecond suffix has constant length.
+  const sample = { ...sms, receivedAt: Date.now() }
+  f.respond(wecom.url, { errcode: 0 }); f.accept(sample); await f.advance(1)
+  const size = Buffer.byteLength(f.hits[0].data.text.content)
+  const content = sms.content + 'a'.repeat(2048 - size)
+  f.accept({ ...sample, content }); await f.advance(1)
+  assert.equal(Buffer.byteLength(f.hits[1].data.text.content), 2048)
+  f.accept({ ...sample, content: content.slice(0, -2) + '字' }); await f.advance(1)
+  assert.equal(f.stat(id).failed, 1); assert.match(f.stat(id).lastError, /2048/)
+  f.respond(wecom.url, { errcode: 93000 }); f.accept({ ...sms, content: '下一条' }); await f.advance(1)
+  await f.advance(600000); assert.equal(f.hits.length, 3); assert.equal(f.stat(id).failed, 2); assert.equal(f.stat(id).pending, 0)
+})
+
+test('企业微信：旧通用通道不会被自动启用或转换，重复地址提示先核对旧通道', async t => {
+  const f = await fixture(t, { url: wecom.url, enabled: false, revision: randomUUID() })
+  const before = await f.view()
+  assert.equal(before.channels[0].type, 'webhook')
+  await assert.rejects(f.add(wecom), { status: 409, message: /Webhook 推送/ })
+  assert.deepEqual(await f.view(), before)
+  await f.request('DELETE', { id: before.channels[0].id })
+  await assert.rejects(f.add({ ...wecom, type: 'webhook' }), { status: 400, message: /企业微信群机器人/ })
+  await f.add({ ...wecom, enabled: false }); await f.restart(); f.accept(); await f.advance(1)
+  assert.equal(f.hits.length, 0)
 })

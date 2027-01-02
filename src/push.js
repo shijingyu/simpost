@@ -10,6 +10,7 @@ const retry = [10000, 60000, 300000]
 const maxChannels = 16
 const defaultName = '默认通道'
 const defaults = { enabled: false, url: '', headerName: '', headerValue: '' }
+const wecomHook = /^https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[a-zA-Z0-9_-]{1,256}$/
 const reserved = /^(?:host|connection|keep-alive|content-.*|transfer-encoding|te|trailer|upgrade|expect|proxy-.*|forwarded|x-forwarded-.*|cookie|origin|referer|via|constructor|prototype)$/i
 
 function requireValid(ok, message, status = 400) {
@@ -48,12 +49,16 @@ function label(value, field) {
 
 function settings(data, before = defaults) {
   const { type = before.type ?? 'webhook', enabled, url = before.url } = data
-  requireValid(['webhook', 'pushplus', 'feishu'].includes(type) && (!before.type || type === before.type), '请选择有效的通道类型，已保存的通道不能切换类型')
+  requireValid(['webhook', 'wecom', 'pushplus', 'feishu'].includes(type) && (!before.type || type === before.type), '请选择有效的通道类型，已保存的通道不能切换类型')
   requireValid(typeof enabled === 'boolean', '请检查通道开关')
   const reject = keys => requireValid(keys.every(key => data[key] === undefined), '请只填写当前通道类型的设置')
   if (type !== 'webhook') reject(['headerName', 'headerValue'])
   if (type !== 'feishu') reject(['secret', 'keyword'])
   if (type !== 'pushplus') reject(['token', 'topic'])
+  if (type === 'wecom') {
+    requireValid(typeof url === 'string' && wecomHook.test(url), '请填写企业微信群机器人的完整 HTTPS Webhook 地址，包含 key')
+    return { type, enabled, url }
+  }
   if (type === 'pushplus') {
     reject(['url'])
     const { token = before.token, topic = before.topic ?? '' } = data
@@ -91,7 +96,11 @@ function resolveHost(host, options, done) {
 
 function post(target, data, signal) {
   const url = endpoint(destination(target))
-  const body = Buffer.from(JSON.stringify(payload(target, data)))
+  const message = payload(target, data)
+  if (target.type === 'wecom' && Buffer.byteLength(message.text.content) > 2048) {
+    return Promise.resolve({ ok: false, statusCode: null, error: '消息超过企业微信 2048 字节限制，未发送', permanent: true })
+  }
+  const body = Buffer.from(JSON.stringify(message))
   if (target.type === 'feishu' && body.length > 20 * 1024) {
     return Promise.resolve({ ok: false, statusCode: null, error: '消息超过飞书 20 KB 限制，未发送', permanent: true })
   }
@@ -193,6 +202,7 @@ function audience(c) {
 }
 
 function publicFields(c) {
+  if (c.type === 'wecom') return {}
   if (c.type === 'pushplus') return { tokenSet: !!c.token, topic: c.topic }
   if (c.type === 'feishu') return { secretSet: !!c.secret, keyword: c.keyword }
   return { headerName: c.headerName, headerSet: !!c.headerValue }
@@ -345,6 +355,13 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
     const name = channelName(data.name === undefined ? (old?.name ?? (legacy ? defaultName : '')) : data.name)
     const config = settings(data, old ?? defaults)
     requireValid(destination(config), '请先填写 Webhook URL')
+    if (config.type === 'webhook' && config.url !== old?.url) {
+      requireValid(!wecomHook.test(config.url), '这是企业微信群机器人地址，请在「企业微信群机器人」中添加')
+    }
+    if (config.type === 'wecom') {
+      requireValid(!channels.some(c => c.type === 'webhook' && c.url === config.url),
+        '此地址已保存在「Webhook 推送」。请先核对并删除对应旧通道，或使用新的机器人地址。', 409)
+    }
     requireValid(!config.enabled || data.confirmContent === true, '请确认允许推送所有新短信原文')
     requireValid(!config.enabled || !/^http:/i.test(config.url) || data.confirmPlain === true, '请确认 HTTP 明文风险')
     const unchanged = old && Object.keys(config).every(k => config[k] === old[k])
