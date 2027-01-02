@@ -59,7 +59,7 @@ async function setup(t) {
 
 test('Webhook：分段乱序拼好才推，10/60/300 秒重试，重启和换卡不改变 ID、时间或号码', { timeout: 10000 }, async t => {
   const f = await setup(t)
-  const part = index => ({ multipart: { id: 'demo-6', total: 2, index } })
+  const part = index => ({ sim: '6', multipart: { id: 'demo-6', total: 2, index } })
   assert.ok(f.accept('尾\n', part(2)).pending)
   assert.equal(f.status().pending, 0)
   const start = Date.now()
@@ -82,6 +82,17 @@ test('Webhook：分段乱序拼好才推，10/60/300 秒重试，重启和换卡
   assert.equal(first.content, ' 首😃尾\n'); assert.equal(first.to, '13800000006')
   assert.equal(first.received_at, '2024-02-01T08:00:00+08:00')
   assert.ok(first.id)
+})
+
+test('Webhook：卡槽同号时只给精确匹配的推送附上号码，不从正文猜测', async t => {
+  const f = await setup(t)
+  f.inbox.device('update', 'a', { sims: [{ sim: 'sim6', phone: '13800000006' }, { sim: '6', phone: '13800000007' }] })
+  for (const sim of ['6', 'sim6', 'SIM 6', 'slot6']) f.accept('模拟号码 13800000006', { sim })
+  const queued = () => f.inbox.db.prepare('SELECT phone FROM push_queue ORDER BY messageId').all().map(q => q.phone)
+  assert.deepEqual(queued(), ['13800000007', '13800000006', '', ''])
+  f.inbox.device('update', 'a', { sims: [{ sim: 'sim6', phone: '13800000006' }] })
+  f.accept('新到达', { sim: 'slot6' })
+  assert.deepEqual(queued(), ['13800000007', '13800000006', '', '', '13800000006'])
 })
 
 test('Webhook：5 秒超时后新短信不等重试，2xx 即停止，停用、删除和换址取消积压', { timeout: 10000 }, async t => {

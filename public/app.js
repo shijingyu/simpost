@@ -701,7 +701,7 @@ function simEditor(device) {
   if (!device) append();
   update();
   const body = div('sim-editor', div('split', total, add),
-    el('small', {}, '卡槽标识须与设备上报的 sim 完全一致，未上报时默认为 sim1。'), rows, detected,
+    el('small', {}, '只登记 sim1 时，1、SIM 1、slot1 都会匹配它。同一编号登记多次时只认完全一致的卡名。未上报时默认 sim1。'), rows, detected,
     el('small', {}, '手机号用于识别当前卡槽。移除配置不删除历史短信，也不更改发送线路。'));
   return {body, values: () => ({simRevision: device?.simRevision, sims: Array.from(rows.children, row => ({
     sim: row.querySelector('[name=slot]').value.trim(), phone: row.querySelector('[name=phone]').value.trim(),

@@ -146,8 +146,8 @@ test('Webhook 推送：重启保留配置，六张卡分别去重，仅投递新
   assert.equal((await ingest({ ...sms, externalId: 'disabled' })).duplicate, true)
   await api('receive/preview', 'POST', { deviceId: 'modem', format: 'json', payload: JSON.stringify(sms) })
   assert.deepEqual(hits, [])
-  for (const { sim } of sims) {
-    const item = { ...sms, sim }
+  for (const sim_slot of [1, 'SIM 2', 'slot3', 'SIM4', '卡槽5', 'sim6']) {
+    const item = { ...sms, sim_slot }
     assert.equal((await ingest(item)).duplicate, false)
     assert.equal((await ingest(item)).duplicate, true)
   }

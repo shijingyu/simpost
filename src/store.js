@@ -6,6 +6,7 @@ import { createPush } from './push.js'
 import { validateMapping } from './ingest.js'
 import { deviceKeys } from './device-keys.js'
 import { createAssembler } from './segments.js'
+import { slotResolver } from './slots.js'
 
 export function check(condition, message = '请求参数无效', status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status })
@@ -14,7 +15,8 @@ const categories = ['telecom', 'parcel', 'otp', 'bank', 'ad', 'risk', 'other']
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(id)
 const text = (value, max) => typeof value === 'string' && value.trim().length && value.length <= max && !value.includes('\0')
 const hash = s => createHash('sha256').update(s).digest()
-const columns = 'id,deviceId,sim,sender,content,receivedAt,category,balance,dataMB,pickupCode,courier,risk,isRead,starred'
+const displaySim = 'registeredSim(deviceId,sim)'
+const columns = `id,deviceId,${displaySim} AS sim,sender,content,receivedAt,category,balance,dataMB,pickupCode,courier,risk,isRead,starred`
 const ordered = 'ORDER BY receivedAt DESC,id DESC'
 const safeLabel = s => s.replace(/\D/g, '').length >= 7 ? 'card-' + hash(s).toString('hex').slice(0, 10) : s
 
@@ -66,7 +68,10 @@ function filters(f, ai = false) {
   }
   if (f.sim) {
     check(text(f.sim, 64), '卡名无效')
-    add(ai ? 'safeLabel(sim)=?' : 'sim=?', f.sim)
+    // Without a device, filter by the displayed label only, not by every
+    // device's possible aliases (also used for bulk mark-as-read).
+    const label = ai ? `safeLabel(${displaySim})` : displaySim
+    add(`${label}=${f.deviceId ? 'registeredSim(deviceId,?)' : '?'}`, f.sim)
   }
   if (f.category) {
     check(categories.includes(f.category), '分类无效')
@@ -125,6 +130,10 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
   const one = (sql, ...args) => db.prepare(sql).get(...args)
   const all = (sql, ...args) => db.prepare(sql).all(...args)
   const run = (sql, ...args) => db.prepare(sql).run(...args)
+  // Rebuild on registration changes, not once per message in a history query.
+  const loadSlots = () => slotResolver(all('SELECT deviceId,sim FROM device_sims'))
+  let registeredSim = loadSlots()
+  db.function('registeredSim', (deviceId, sim) => registeredSim(deviceId, sim))
   const deviceColumns = all('PRAGMA table_info(devices)').map(col => col.name)
   if (!deviceColumns.includes('sealedToken')) db.exec('ALTER TABLE devices ADD COLUMN sealedToken BLOB')
   if (!deviceColumns.includes('deleted')) db.exec('ALTER TABLE devices ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
@@ -195,6 +204,7 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
       db.exec('ROLLBACK')
       throw error
     }
+    registeredSim = loadSlots()
     changed()
     return { ok: true }
   }
@@ -242,6 +252,7 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
         db.exec('ROLLBACK')
         throw error
       }
+      if (sims) registeredSim = loadSlots()
     }
     changed()
     return action === 'update' ? { ...getDevice(id), ...simSettings(id) } : { id, token }
@@ -278,7 +289,7 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, deviceId, sim, sender, content, receivedAt, category,
         balance, dataMB, pickupCode, courier, risk, externalId || null, fingerprint, now).lastInsertRowid
         notifier.enqueue({ id, deviceId, sim, sender, content, receivedAt, isRead: 0, starred: 0, ...info }, settings)
-        push.enqueue(id, deviceId, sim, receivedAt)
+        push.enqueue(id, deviceId, registeredSim(deviceId, sim), receivedAt)
       }
       db.exec('COMMIT')
     } catch (error) {
@@ -347,7 +358,7 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
     // Pick each metric independently: a later data-only notice must not erase the balance.
     const { where, params } = filters(f, ai)
     const scope = inventoryOnly ? 'AND deviceId IN (SELECT id FROM devices WHERE deleted=0)' : ''
-    const rows = all(`WITH selected AS (SELECT id,deviceId,sim,receivedAt,balance,dataMB FROM messages ${where} ${scope}),
+    const rows = all(`WITH selected AS (SELECT id,deviceId,${displaySim} AS sim,receivedAt,balance,dataMB FROM messages ${where} ${scope}),
       ranks AS (SELECT *,row_number() OVER (PARTITION BY deviceId,sim ORDER BY balance IS NULL, receivedAt DESC,id DESC) b,
       row_number() OVER (PARTITION BY deviceId,sim ORDER BY dataMB IS NULL, receivedAt DESC,id DESC) t FROM selected)
       SELECT deviceId,sim,max(receivedAt) lastSeen,count(*) count,

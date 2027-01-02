@@ -42,7 +42,7 @@ function editor(d) {
     <label>设备名称<input name="name" required maxlength="64" value="${esc(d?.name || '')}" placeholder="如 红米1"></label>
     <label>设备 ID<input name="id" required maxlength="48" value="${esc(d?.id || '')}" ${d ? 'readonly' : ''} placeholder="如 phone-01"></label>
     ${d ? `${hidden('simRevision', d.simRevision)}<label>接收状态<select name="enabled"><option value="1" ${d.enabled ? 'selected' : ''}>启用</option><option value="0" ${d.enabled ? '' : 'selected'}>停用</option></select></label>` : '<p>仅限英文、数字、下划线和短横线，创建后不可修改。</p>'}
-    <h2>SIM 卡</h2><p>卡槽标识要与转发器的 sim 一致。空行不保存；多张卡共用同一密钥。</p>
+    <h2>SIM 卡</h2><p>只登记 sim1 时，1、SIM 1、slot1 都会匹配它。同一编号登记多次时只认完全一致的卡名。空行不保存；多张卡共用同一密钥。</p>
     ${rows.join('')}<div class="actions"><button class="primary">${d ? '保存更改' : '创建并生成密钥'}</button><a href="/api/lite">取消</a></div></form></section>`
 }
 

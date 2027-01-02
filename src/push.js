@@ -4,6 +4,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { isIPv4 } from 'node:net'
 import { destination, payload, readReceipt } from './push-providers.js'
+import { slot } from './slots.js'
 
 const retry = [10000, 60000, 300000]
 const maxChannels = 16
@@ -121,11 +122,6 @@ function post(target, data, signal) {
     req.on('close', () => finish(failed))
     req.end(body)
   }).catch(() => failed)
-}
-
-function slot(sim) {
-  const n = /^(?:(?:sim|slot|卡槽|卡)[ _-]?)?(\d{1,6})$/i.exec(sim)
-  return n ? Number(n[1]) : sim
 }
 
 function makeClock(timeZone) {
