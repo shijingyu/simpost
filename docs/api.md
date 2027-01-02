@@ -53,11 +53,15 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/push` | 返回 `{revision,enabled,configured,origin,headerName,headerSet,status}`，不返回路径、查询串或请求头值。`status` 含 `sent,failed,pending,lastAt,lastCode,lastError`，时间为 Unix 毫秒。 |
-| `PUT /api/push` | 提交 `{revision,enabled,url?,headerName?,headerValue?,confirmContent?,confirmPlain?}`，返回更新后的配置视图。启用须 `confirmContent:true`，启用 HTTP 另须 `confirmPlain:true`。省略地址沿用，停用且 `url:""` 清除配置。省略头值仅在地址和头名均未变时沿用，传空字符串清除。 |
-| `POST /api/push/test` | `{revision}`，明文 HTTP 需另传 `confirmPlain:true`。对已保存的地址发送模拟数据，返回 `{ok,statusCode,error}`，无 HTTP 响应时 `statusCode:null`。每 IP 每分钟最多 10 次。 |
+| `GET /api/push` | 返回 `{revision,maxChannels,channels,status}`。每个通道含 `id,name,enabled,configured,origin,headerName,headerSet,status`，不返回路径、查询串或请求头值。 |
+| `POST /api/push` | 新增 `{revision,name,enabled,url,headerName?,headerValue?,confirmContent?,confirmPlain?}`。名称 1–40 字符，名称和 URL 均不可重复，最多 16 个。 |
+| `PUT /api/push` | 编辑 `{revision,id,enabled,name?,url?,headerName?,headerValue?,confirmContent?,confirmPlain?}`。省略名称或地址沿用，省略头值仅在地址和头名均未变时沿用，传空字符串清除头值。 |
+| `DELETE /api/push` | `{revision,id}`，删除指定通道及其投递任务和统计，不删除短信。 |
+| `POST /api/push/test` | `{revision,id}`，明文 HTTP 需另传 `confirmPlain:true`。只对该通道的已保存地址发送模拟数据，返回 `{ok,statusCode,error}`，无 HTTP 响应时 `statusCode:null`。每 IP 每分钟最多 10 次。 |
 
-保存和测试均以 `revision` 防止误用其他标签页修改后的设置，版本不符返回 409。
+新增、编辑、删除均返回更新后的整个配置视图。保存为启用状态须 `confirmContent:true`，HTTP 明文另须 `confirmPlain:true`。保存和测试均以列表 `revision` 防止误用其他标签页修改后的设置，版本不符返回 409。管理接口的 `id` 是通道标识，并非推送 JSON 里的短信事件 ID。兼容 v0.11 单通道的无 ID 编辑与测试；有多个通道时，省略目标的旧请求返回 409。
+
+单通道统计含 `sent,failed,pending,lastAt,lastCode,lastError`，时间为 Unix 毫秒。顶层 `status` 及 `summary.httpPush` 统计所有通道的投递次数（不是去重短信条数），另含 `channels` 数组，每项仅含通道 `id` 与上述统计，不带名称、网址或请求头。
 
 ## MCP 客户端授权
 

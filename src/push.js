@@ -5,6 +5,8 @@ import https from 'node:https'
 import { isIPv4 } from 'node:net'
 
 const retry = [10000, 60000, 300000]
+const maxChannels = 16
+const defaultName = '默认通道'
 const defaults = { enabled: false, url: '', headerName: '', headerValue: '' }
 const reserved = /^(?:host|connection|keep-alive|content-.*|transfer-encoding|te|trailer|upgrade|expect|proxy-.*|forwarded|x-forwarded-.*|cookie|origin|referer|via|constructor|prototype)$/i
 
@@ -69,18 +71,25 @@ function post(target, data, signal) {
   const client = url.protocol === 'https:' ? https : http
   const failed = { ok: false, statusCode: null, error: '无法连接，请检查地址、网络和证书' }
   return new Promise(resolve => {
+    let timer
+    function finish(result) {
+      if (timer) clearTimeout(timer)
+      timer = null
+      resolve(result)
+    }
     const req = client.request(url, { method: 'POST', headers, agent: false, signal, lookup: resolveHost,
       family: 4, rejectUnauthorized: true, minVersion: 'TLSv1.2' }, res => {
       const statusCode = res.statusCode, ok = statusCode >= 200 && statusCode < 300
-      resolve({ ok, statusCode, error: ok ? null : `HTTP ${statusCode}` })
+      finish({ ok, statusCode, error: ok ? null : `HTTP ${statusCode}` })
       res.destroy()
     })
-    req.on('error', () => resolve(failed))
-    const timer = setTimeout(() => {
+    req.on('error', () => finish(failed))
+    timer = setTimeout(() => {
+      timer = null
       resolve({ ok: false, statusCode: null, error: '请求超时（5 秒）' })
       req.destroy()
     }, 5000)
-    req.on('close', () => { clearTimeout(timer); resolve(failed) })
+    req.on('close', () => finish(failed))
     req.end(body)
   }).catch(() => failed)
 }
@@ -100,50 +109,123 @@ function makeClock(timeZone) {
   }
 }
 
+// v0.11 had one row per message. Keep each attempt, ID, and due time, but make
+// room for independent deliveries of the same event to multiple destinations.
+function prepareQueue(db) {
+  const schema = `CREATE TABLE IF NOT EXISTS push_queue(
+    messageId INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    eventId TEXT NOT NULL, audience TEXT NOT NULL, phone TEXT NOT NULL, received TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+    nextAt INTEGER NOT NULL, lastAt INTEGER NOT NULL DEFAULT 0, code INTEGER, error TEXT,
+    PRIMARY KEY(messageId,audience), UNIQUE(audience,eventId))`
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const legacy = db.prepare('PRAGMA table_info(push_queue)').all().some(c => c.name === 'audience' && !c.pk)
+    if (legacy) db.exec('ALTER TABLE push_queue RENAME TO push_queue_v11')
+    db.exec(schema)
+    if (legacy) db.exec('INSERT INTO push_queue SELECT * FROM push_queue_v11; DROP TABLE push_queue_v11')
+    db.exec(`CREATE INDEX IF NOT EXISTS push_due ON push_queue(audience,state,nextAt,messageId);
+      CREATE INDEX IF NOT EXISTS push_last ON push_queue(audience,lastAt,messageId); COMMIT`)
+  } catch (e) { db.exec('ROLLBACK'); throw e }
+}
+
+function channelName(name) {
+  requireValid(typeof name === 'string' && name.trim() && name.trim().length <= 40 && name.isWellFormed() &&
+    !/[\p{Cc}\p{Cf}]/u.test(name), '请填写 1–40 字的通道名称')
+  return name.trim()
+}
+
+function validateList(list) {
+  requireValid(list.length <= maxChannels, `最多可配置 ${maxChannels} 个通道`)
+  const distinct = key => new Set(list.map(key)).size === list.length
+  requireValid(distinct(c => c.id) && distinct(c => c.name.toLowerCase()), '通道名称重复', 409)
+  requireValid(distinct(c => endpoint(c.url).href), '该 Webhook URL 已有通道', 409)
+}
+
+// No config write on upgrade. Preserve the old destination fingerprint until
+// that channel's delivery settings actually change, even when other channels edit.
+function loadChannels(initial, revision) {
+  if (initial?.channels === undefined) {
+    const config = settings(initial ?? defaults, defaults)
+    return config.url ? [{ id: 'default', name: defaultName, revision, ...config }] : []
+  }
+  requireValid(Array.isArray(initial.channels), 'Webhook 通道设置无效')
+  const list = initial.channels.map(c => {
+    requireValid(typeof c?.id === 'string' && /^[\w-]{1,64}$/.test(c.id) && typeof c.revision === 'string' && c.revision,
+      'Webhook 通道标识无效')
+    return { id: c.id, name: channelName(c.name), revision: c.revision, ...settings(c, defaults) }
+  })
+  validateList(list)
+  return list
+}
+
+function audience(c) {
+  return createHash('sha256').update(JSON.stringify([c.revision, c.url, c.headerName])).digest('hex')
+}
+
 export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, changed, send = post }) {
   const iso = makeClock(timezone)
-  let config = settings(initial ?? defaults, defaults)
-  let revision = initial?.revision || randomUUID()
-  // A manual destination edit must not redirect a backlog, even if the revision was copied.
-  const audience = () => createHash('sha256').update(JSON.stringify([revision, config.url, config.headerName])).digest('hex')
-  let target = audience(), controller = new AbortController(), timer, running, testing, started = false
-  db.exec(`CREATE TABLE IF NOT EXISTS push_queue(
-    messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    eventId TEXT NOT NULL UNIQUE, audience TEXT NOT NULL, phone TEXT NOT NULL, received TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-    nextAt INTEGER NOT NULL, lastAt INTEGER NOT NULL DEFAULT 0, code INTEGER, error TEXT);
-    CREATE INDEX IF NOT EXISTS push_due ON push_queue(state,nextAt);
-    CREATE INDEX IF NOT EXISTS push_last ON push_queue(lastAt)`)
+  let revision = initial?.revision || randomUUID(), started = false
+  let channels = loadChannels(initial, revision)
+  const workers = new Map()
+  prepareQueue(db)
   const insert = db.prepare(`INSERT INTO push_queue(messageId,eventId,audience,phone,received,nextAt)
     VALUES (?,?,?,coalesce((SELECT phone FROM device_sims WHERE deviceId=? AND sim=?),''),?,?)`)
-  const next = db.prepare("SELECT messageId,nextAt FROM push_queue WHERE state='pending' ORDER BY nextAt,messageId LIMIT 1")
+  const next = db.prepare("SELECT messageId,nextAt FROM push_queue WHERE audience=? AND state='pending' ORDER BY nextAt,messageId LIMIT 1")
   const get = db.prepare(`SELECT q.eventId AS id,m.deviceId AS device,m.sim,m.sender,m.content,q.phone,q.received,q.attempts
     FROM push_queue q JOIN messages m ON m.id=q.messageId JOIN devices d ON d.id=m.deviceId
     WHERE q.messageId=? AND q.audience=? AND d.enabled=1`)
   const finish = db.prepare(`UPDATE push_queue SET state=?,lastAt=?,nextAt=?,code=?,error=?,
     phone=CASE WHEN ?='pending' THEN phone ELSE '' END WHERE messageId=? AND audience=?`)
+  const counts = db.prepare('SELECT state,count(*) n FROM push_queue WHERE audience=? GROUP BY state')
+  const latest = db.prepare('SELECT lastAt,code,error FROM push_queue WHERE audience=? AND lastAt>0 ORDER BY lastAt DESC,messageId DESC LIMIT 1')
+
+  function worker(config) {
+    return { config, target: audience(config), controller: new AbortController() }
+  }
+  for (const c of channels) workers.set(c.id, worker(c))
 
   function enqueue(id, device, sim, receivedAt) {
-    if (config.enabled) insert.run(id, randomUUID(), target, device, sim, iso(receivedAt), Date.now())
+    let eventId, received
+    for (const { config, target } of workers.values()) {
+      if (config.enabled) insert.run(id, eventId ??= randomUUID(), target, device, sim, received ??= iso(receivedAt), Date.now())
+    }
   }
-  function status() {
-    const totals = Object.fromEntries(db.prepare('SELECT state,count(*) n FROM push_queue GROUP BY state').all().map(r => [r.state, r.n]))
-    const last = db.prepare('SELECT lastAt,code,error FROM push_queue WHERE lastAt>0 ORDER BY lastAt DESC,messageId DESC LIMIT 1').get()
+  function channelStatus(target) {
+    const totals = Object.fromEntries(counts.all(target).map(r => [r.state, r.n]))
+    const last = latest.get(target)
     return { pending: (totals.pending ?? 0) + (totals.sending ?? 0), sent: totals.sent ?? 0, failed: totals.failed ?? 0,
       lastAt: last?.lastAt ?? 0, lastCode: last?.code ?? null, lastError: last?.error ?? null }
   }
+  function status() {
+    const result = { pending: 0, sent: 0, failed: 0, lastAt: 0, lastCode: null, lastError: null, channels: [] }
+    for (const { config, target } of workers.values()) {
+      const s = channelStatus(target)
+      result.channels.push({ id: config.id, ...s })
+      result.pending += s.pending; result.sent += s.sent; result.failed += s.failed
+      if (s.lastAt > result.lastAt) {
+        result.lastAt = s.lastAt; result.lastCode = s.lastCode; result.lastError = s.lastError
+      }
+    }
+    return result
+  }
   function view() {
-    return { revision, enabled: config.enabled, configured: !!config.url, origin: config.url ? endpoint(config.url).origin : '',
-      headerName: config.headerName, headerSet: !!config.headerValue, status: status() }
+    const stats = status()
+    const list = channels.map(c => ({ id: c.id, name: c.name, enabled: c.enabled, configured: true,
+      origin: endpoint(c.url).origin, headerName: c.headerName, headerSet: !!c.headerValue,
+      status: stats.channels.find(s => s.id === c.id) }))
+    // Old single-destination clients can still operate on zero or one channel.
+    const single = list.length === 1 ? list[0] : { enabled: false, configured: false, origin: '', headerName: '', headerSet: false }
+    return { ...single, revision, maxChannels, channels: list, status: stats }
   }
 
-  async function deliver(messageId) {
+  async function deliver({ config, target, controller }, messageId) {
     const m = get.get(messageId, target)
-    if (!m) return db.prepare('DELETE FROM push_queue WHERE messageId=?').run(messageId)
+    if (!m) return db.prepare('DELETE FROM push_queue WHERE messageId=? AND audience=?').run(messageId, target)
     const delay = retry[m.attempts] || 0
     // Reserve the attempt before I/O so interruption cannot restart the retry budget.
-    db.prepare("UPDATE push_queue SET state='sending',attempts=attempts+1,nextAt=? WHERE messageId=?")
-      .run(Date.now() + delay, messageId)
+    db.prepare("UPDATE push_queue SET state='sending',attempts=attempts+1,nextAt=? WHERE messageId=? AND audience=?")
+      .run(Date.now() + delay, messageId, target)
     const { signal } = controller
     const result = await send(config, { event: 'sms.received', id: m.id, device: m.device, sim_slot: slot(m.sim),
       from: m.sender, to: m.phone, content: m.content, received_at: m.received }, signal)
@@ -153,60 +235,88 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
     finish.run(state, now, now + delay, result.statusCode, result.error, state, messageId, target)
     changed()
   }
-  function wake() {
-    if (!started || !config.enabled || running) return
-    clearTimeout(timer)
-    const job = next.get()
-    if (!job) return
-    timer = setTimeout(() => {
-      running = deliver(job.messageId).catch(() => console.error('Webhook 投递异常')).finally(() => {
-        running = null
-        wake()
+  function schedule(w) {
+    if (!started || !w.config.enabled || w.running || w.controller.signal.aborted) return
+    if (w.timer) clearTimeout(w.timer)
+    const job = next.get(w.target)
+    if (!job) { w.timer = null; return }
+    w.timer = setTimeout(() => {
+      w.timer = null
+      w.running = deliver(w, job.messageId).catch(() => console.error('Webhook 投递异常')).finally(() => {
+        w.running = null
+        schedule(w)
       })
     }, Math.min(2147483647, Math.max(0, job.nextAt - Date.now())))
-    timer.unref()
+    w.timer.unref()
+  }
+  function wake() {
+    for (const w of workers.values()) schedule(w)
   }
   function start() {
-    db.prepare('DELETE FROM push_queue WHERE audience<>?').run(config.enabled ? target : '')
+    const active = channels.filter(c => c.enabled).map(audience)
+    db.prepare(`DELETE FROM push_queue WHERE audience NOT IN (${active.map(() => '?').join(',')})`).run(...active)
     db.prepare(`UPDATE push_queue SET state=CASE WHEN attempts>=4 THEN 'failed' ELSE 'pending' END,
       error='上次请求中断',lastAt=?,code=NULL WHERE state='sending'`).run(Date.now())
     started = true
     wake()
   }
-  async function api(path, method, data) {
-    if (path === '/api/push' && method === 'GET') return view()
-    const test = path === '/api/push/test' && method === 'POST'
-    requireValid(test || (path === '/api/push' && method === 'PUT'), '未找到接口', 404)
-    requireValid(data.revision === revision, 'Webhook 设置已变更，请刷新后重试', 409)
-    const next = test ? config : settings(data, config)
-    if ((test || next.enabled) && /^http:/i.test(next.url)) requireValid(data.confirmPlain === true, '请确认 HTTP 明文风险')
-    if (test) {
-      requireValid(next.url, '请先保存 Webhook URL')
-      requireValid(!testing, '正在测试推送', 409)
-      testing = send(next, { event: 'sms.received', id: randomUUID(), device: 'simpost-test', sim_slot: 1,
-        from: '10690000', to: '13800000000', content: '【简信】这是一条 Webhook 测试短信。', received_at: iso(Date.now()) }, controller.signal)
-      try { return await testing } finally { testing = null }
+  function stop(w) {
+    if (w.timer) clearTimeout(w.timer)
+    w.controller.abort()
+  }
+  function save(old, next) {
+    const list = old ? channels.flatMap(c => c !== old ? [c] : next ? [next] : []) : [...channels, next]
+    validateList(list)
+    const version = randomUUID()
+    persist({ httpPush: { revision: version, channels: list } })
+    revision = version
+    channels = list
+    const w = old && workers.get(old.id)
+    if (w && old.revision === next?.revision) {
+      // A display-only rename must not abort a test, cancel retries or change IDs.
+      w.config = next
+    } else {
+      if (w) { stop(w); if (!next) workers.delete(old.id) }
+      if (next) workers.set(next.id, worker(next))
+      if (w) db.prepare('DELETE FROM push_queue WHERE audience=?').run(w.target)
     }
-    requireValid(persist, '当前服务不支持保存设置', 409)
-    requireValid(!next.enabled || data.confirmContent === true, '请确认允许推送所有新短信原文')
-    if (JSON.stringify(next) === JSON.stringify(config)) return view()
-    const id = randomUUID()
-    persist({ httpPush: { ...next, revision: id } })
-    clearTimeout(timer)
-    controller.abort()
-    controller = new AbortController()
-    config = next
-    revision = id
-    target = audience()
-    db.exec('DELETE FROM push_queue')
     changed()
     return view()
   }
+  async function api(path, method, data) {
+    if (path === '/api/push' && method === 'GET') return view()
+    const test = path === '/api/push/test' && method === 'POST'
+    requireValid(test || (path === '/api/push' && ['POST', 'PUT', 'DELETE'].includes(method)), '未找到接口', 404)
+    requireValid(data.revision === revision, 'Webhook 设置已变更，请刷新后重试', 409)
+    const create = !test && method === 'POST'
+    const legacy = data.id === undefined && (test || method === 'PUT')
+    requireValid(!legacy || channels.length <= 1, '请选择 Webhook 通道，请刷新页面后重试', 409)
+    const old = create ? null : legacy ? channels[0] : channels.find(c => c.id === data.id)
+    requireValid(create || old || (legacy && !test), 'Webhook 通道不存在', 404)
+    if (test) {
+      requireValid(!/^http:/i.test(old.url) || data.confirmPlain === true, '请确认 HTTP 明文风险')
+      const w = workers.get(old.id)
+      requireValid(!w.testing, '该通道正在测试推送', 409)
+      w.testing = send(old, { event: 'sms.received', id: randomUUID(), device: 'simpost-test', sim_slot: 1,
+        from: '10690000', to: '13800000000', content: '【简信】这是一条 Webhook 测试短信。', received_at: iso(Date.now()) }, w.controller.signal)
+      try { return await w.testing } finally { w.testing = null }
+    }
+    requireValid(persist, '当前服务不支持保存设置', 409)
+    if (method === 'DELETE' || (legacy && data.url === '' && data.enabled === false)) return old ? save(old, null) : view()
+    const name = channelName(data.name === undefined ? (old?.name ?? (legacy ? defaultName : '')) : data.name)
+    const config = settings(data, old ?? defaults)
+    requireValid(config.url, '请先填写 Webhook URL')
+    requireValid(!config.enabled || data.confirmContent === true, '请确认允许推送所有新短信原文')
+    requireValid(!config.enabled || !/^http:/i.test(config.url) || data.confirmPlain === true, '请确认 HTTP 明文风险')
+    const unchanged = old && Object.keys(config).every(k => config[k] === old[k])
+    if (unchanged && old.name === name) return view()
+    return save(old, { id: old?.id ?? randomUUID(), name, revision: unchanged ? old.revision : randomUUID(), ...config })
+  }
   async function close() {
     started = false
-    clearTimeout(timer)
-    controller.abort()
-    await Promise.allSettled([running, testing])
+    const pending = []
+    for (const w of workers.values()) { stop(w); pending.push(w.running, w.testing) }
+    await Promise.allSettled(pending)
   }
   return { api, start, enqueue, wake, status, close }
 }

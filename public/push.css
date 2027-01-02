@@ -3,9 +3,21 @@
 .push-consent { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 13px; }
 .push-consent input { flex: none; margin: 2px 0 0; width: 17px; height: 17px; accent-color: var(--jade); }
 .push-actions { display: flex; justify-content: flex-end; gap: 10px; }
-.push-actions + small { margin-top: -10px; text-align: right; }
 .push-draft { color: #86511a; }
-.push-message { flex-wrap: wrap; color: var(--jade-dark); }
+.push-message { flex-wrap: wrap; }
+.push-feedback:not(.error) { color: var(--jade-dark); }
+.push-feedback:empty { display: none; }
+.push-feedback .link { margin-left: 10px; }
+#push-channels .panel-head { flex-wrap: wrap; }
+.push-channel.inset { gap: 10px; }
+.push-channel + .push-channel { border-top: 1px solid var(--line); }
+.push-channel .identity { gap: 10px; }
+.push-channel .tile { width: 32px; height: 32px; border-radius: 10px; }
+.push-status { display: grid; gap: 4px; font-size: 13px; }
+.push-status .warning { padding: 9px 12px; margin-top: 6px; }
+.push-controls { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.push-controls > :last-child { margin-left: auto; }
+#webhook-push .switch-row { border-top: 1px solid var(--line); }
 #push-status, .push-guide { font-size: 13px; }
 .push-origin { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .push-origin code { font-size: 14px; color: var(--jade-dark); }
@@ -18,8 +30,15 @@
 @media (max-width: 760px) {
   .push-tabs { justify-self: stretch; }
   .push-tabs .tab, .push-actions .btn { flex: 1; }
-  .push-actions + small { text-align: left; }
+  #push-channels .panel-head .btn { min-height: 36px; padding: 7px 10px; font-size: 13px; }
+  .push-controls { gap: 6px 12px; justify-content: space-between; }
+  .push-controls .link { gap: 4px; min-height: 36px; }
+  .push-controls > :last-child { margin-left: 0; }
 }
 @media (max-width: 480px) {
   .push-header { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 360px) {
+  .push-controls .link svg { display: none; }
+  #push-channels .panel-head h2 { font-size: 15px; }
 }

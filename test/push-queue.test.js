@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { once } from 'node:events'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -7,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as turn } from 'node:timers/promises'
 import { openStore } from '../src/store.js'
+import { createPush } from '../src/push.js'
 
 // Real sockets and SQLite, virtual time for the 5 s timeout and 370 s retry schedule.
 async function setup(t) {
@@ -111,4 +114,43 @@ test('Webhook：5 秒超时后新短信不等重试，2xx 即停止，停用、�
   await f.save({ enabled: false }); await f.restart(); await f.save({ enabled: true })
   f.tick(600000); await turn()
   assert.equal(f.status().pending, 0); assert.equal(f.calls.length, 6)
+})
+
+test('Webhook：原单通道不改配置即可迁移，保留密钥、历史统计、在途尝试和待重试 ID', async t => {
+  const db = new DatabaseSync(':memory:')
+  const prev = { enabled: true, url: 'https://example.invalid/private', headerName: 'x-relay-key', headerValue: randomUUID(), revision: randomUUID() }
+  const target = createHash('sha256').update(JSON.stringify([prev.revision, prev.url, prev.headerName])).digest('hex')
+  const id = randomUUID(), at = Date.now() + 600000
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE devices(id TEXT PRIMARY KEY,enabled INTEGER);
+    CREATE TABLE device_sims(deviceId TEXT,sim TEXT,phone TEXT);
+    CREATE TABLE messages(id INTEGER PRIMARY KEY,deviceId TEXT,sim TEXT,sender TEXT,content TEXT);
+    INSERT INTO devices VALUES('a',1);
+    INSERT INTO messages VALUES(1,'a','sim1','1069','one'),(2,'a','sim1','1069','two'),(3,'a','sim1','1069','three');
+    CREATE TABLE push_queue(messageId INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      eventId TEXT NOT NULL UNIQUE, audience TEXT NOT NULL, phone TEXT NOT NULL, received TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      nextAt INTEGER NOT NULL, lastAt INTEGER NOT NULL DEFAULT 0, code INTEGER, error TEXT);
+    CREATE INDEX push_due ON push_queue(state,nextAt); CREATE INDEX push_last ON push_queue(lastAt)`)
+  const insert = db.prepare("INSERT INTO push_queue VALUES(?,?,?,'','2026-01-01T00:00:00+08:00',?,?,?,123,NULL,NULL)")
+  insert.run(1, id, target, 'pending', 2, at)
+  insert.run(2, randomUUID(), target, 'sent', 1, at)
+  insert.run(3, randomUUID(), target, 'sending', 3, at)
+  let saved, push
+  const open = initial => createPush({ db, initial, persist: patch => { saved = patch.httpPush }, changed() {}, send: () => assert.fail('unexpected send') })
+  t.after(async () => { await push.close(); db.close() })
+  push = open(prev); push.start()
+  const migrated = await push.api('/api/push', 'GET')
+  assert.equal(saved, undefined); assert.equal(migrated.channels[0].name, '默认通道')
+  assert.equal(migrated.status.pending, 2); assert.equal(migrated.status.sent, 1)
+  assert.equal(migrated.channels[0].headerSet, true); assert.ok(!JSON.stringify(migrated).includes(prev.headerValue))
+  const list = await push.api('/api/push', 'POST', { revision: migrated.revision, name: '新增', enabled: false, url: 'https://other.invalid/sms' })
+  assert.equal(saved.channels[0].headerValue, prev.headerValue)
+  assert.equal(saved.channels[0].revision, prev.revision)
+  await push.close(); push = open(saved); push.start()
+  assert.deepEqual(await push.api('/api/push', 'GET'), list)
+  assert.deepEqual({ ...db.prepare('SELECT eventId,state,attempts,nextAt FROM push_queue WHERE messageId=1').get() },
+    { eventId: id, state: 'pending', attempts: 2, nextAt: at })
+  assert.equal(db.prepare("SELECT count(*) n FROM push_queue WHERE state='pending' AND attempts=3").get().n, 1)
+  db.exec('DELETE FROM messages WHERE id=1'); assert.equal(push.status().pending, 1)
 })

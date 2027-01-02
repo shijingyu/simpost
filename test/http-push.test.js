@@ -71,7 +71,7 @@ test('Webhook 推送：默认关闭，仅正式管理员可配置，校验地址
   const initial = await api('push')
   assert.equal(initial.enabled, false); assert.equal(initial.configured, false)
   const data = { ...enable, ...target, revision: initial.revision }
-  for (const [path, method] of [['push', 'PUT'], ['push/test', 'POST'], ['push', 'GET']]) {
+  for (const [path, method] of [['push', 'PUT'], ['push', 'POST'], ['push', 'DELETE'], ['push/test', 'POST'], ['push', 'GET']]) {
     const body = method === 'GET' ? undefined : data
     await api(path, method, body, 401, { Cookie: '' })
     await api(path, method, body, 403, { Origin: 'https://other.invalid' })
@@ -114,7 +114,8 @@ test('Webhook 推送：测试只发模拟短信，显示状态码且拒绝重定
     assert.equal(payload.device, 'simpost-test'); assert.equal(payload.event, 'sms.received')
   }
   const summary = await api('summary')
-  assert.equal(summary.total, 0); assert.deepEqual(summary.httpPush, initial.status)
+  assert.equal(summary.total, 0); assert.deepEqual(summary.httpPush, saved.status)
+  assert.equal(saved.status.channels.length, 1); assert.equal(saved.status.sent + saved.status.failed + saved.status.pending, 0)
   const backup = await request('backup')
   assert.equal(backup.status, 200)
   const bytes = Buffer.from(await backup.arrayBuffer())
@@ -168,4 +169,22 @@ test('Webhook 推送：重启保留配置，六张卡分别去重，仅投递新
   await ingest({ ...sms, externalId: 'stopped' })
   await restart()
   assert.equal((await api('push')).headerSet, false); assert.equal(hits.length, 7)
+})
+
+test('Webhook 推送：多个通道独立持久化，达到上限后仍可编辑和删除', async t => {
+  const { api, target, read, restart, hits } = await fixture(t)
+  let state = await api('push')
+  const add = i => ({ revision: state.revision, enabled: false, name: `通道 ${i}`, url: `${target.url}&n=${i}` })
+  for (const name of ['', '  ', 'x'.repeat(41), 'A\nB']) await api('push', 'POST', { ...add(0), name }, 400)
+  for (let i = 0; i < 16; i++) state = await api('push', 'POST', add(i))
+  await api('push', 'POST', add(16), 400)
+  const { id } = state.channels[3]
+  state = await api('push', 'PUT', { revision: state.revision, id, name: '备用', enabled: false })
+  assert.equal(read().httpPush.channels.length, 16)
+  await restart()
+  assert.deepEqual(await api('push'), state)
+  await api('push', 'DELETE', { revision: state.revision, id: 'unknown' }, 404)
+  state = await api('push', 'DELETE', { revision: state.revision, id })
+  assert.equal(state.channels.length, 15)
+  assert.ok(!read().httpPush.channels.some(c => c.id === id)); assert.equal(hits.length, 0)
 })
