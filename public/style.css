@@ -259,6 +259,7 @@ input[readonly] { color: var(--muted); background: var(--paper); }
 @media (max-width: 370px) {
   .sim-row { grid-template-columns: minmax(0, 1fr) auto; }
   .sim-row .field:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+  .device-actions .link svg { display: none; }
 }
 .device-actions { justify-content: space-between; margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; }
 .parcel-row, .parcel-main { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; }

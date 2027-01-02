@@ -341,6 +341,7 @@ export async function start(config, dir = dataDir, file = null) {
       }
       if (method === 'POST' && path === '/api/devices') return store.device('create', data.id, data)
       const device = /^\/api\/devices\/([\w-]+)(\/rotate)?$/.exec(path)
+      if (!preview && device && method === 'DELETE' && !device[2]) return store.device('delete', device[1], data)
       if (device && method === 'PATCH' && !device[2]) return store.device('update', device[1], data)
       if (device && method === 'POST' && device[2]) return store.device('rotate', device[1], data)
       const message = /^\/api\/messages\/(\d+)$/.exec(path)

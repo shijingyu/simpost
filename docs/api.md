@@ -21,11 +21,14 @@
 | `GET /api/backup` | SQLite 一致性备份，含原文、未完成分段、设备鉴权摘要与设备密钥加密副本、登记的手机号、偏好和投递队列；不含密钥保护文件、管理员口令、TLS 私钥、微信令牌或 Webhook 推送地址与密钥。 |
 | `POST /api/devices` | `{"id":"lte1","name":"网关一","sims":[{"sim":"sim1","phone":"13800000001"},{"sim":"sim2","phone":"13800000002"}]}` → `{id,token}`。设备 ID 创建后不可变，可省略 `sims`。 |
 | `PATCH /api/devices/:id` | 部分更新 `name`、`enabled`、`mapping`、`sims`；映射和 SIM 列表分别整体替换，未提供的字段不变。禁用后保留历史。 |
+| `DELETE /api/devices/:id` | 仅正式管理端。提交 `{confirm:true,deleteRevision}`，版本取自 `summary.devices` 对应项。配置或密钥变化返回 409，不存在返回 404。成功返回 `{ok:true}`，撤销接收密钥，移除 SIM 登记、映射、未拼完分段及待推送任务，不修改独立发送线路。 |
 | `PUT /api/devices/:id/sims` | `{sims,simRevision}`：只替换这台设备的 SIM 列表，`[]` 清空登记。建议提交 `summary.devices` 中对应的 `simRevision`，版本不符返回 409。 |
 | `POST /api/devices/:id/webhook-key` | 正式管理端用 `{}` 查询单台设备的 `{token}`，没有可解密的副本时为 `null`。用 `{token:原密钥}` 校验并加密补录，错误不会更改原密钥。不用于演示、MCP 或设备上报。 |
 | `POST /api/devices/:id/rotate` | 返回 `{id,token}`，旧密钥立即失效，并同步替换加密副本。 |
 | `PUT /api/settings` | 替换[微信通知规则](notifications.md)，未提供字段恢复默认值。凭据必须由服务端管理员另行设置。 |
 | `PUT /api/rules` | 保存 `{"rules":[{"label":"预约号","pattern":"预约号：(\\d+)","enabled":true}]}`。覆盖整个列表，空数组清空自定义规则。`GET /api/summary` 返回 `rules` 和 `mcpOriginal`。 |
+
+删除设备不删除短信。`summary.devices`、`summary.cards` 和 `sms_devices` 不再列出已删除设备或其卡槽。`summary.archivedCards` 仅返回历史筛选所需的 `{deviceId,sim}`。历史查询、统计及导出仍包含原短信。有短信引用的设备 ID 保留，重复创建返回 409；没有历史短信时可复用 ID，但须使用新密钥。
 
 短信筛选参数：`q`（发件人或正文包含，最长 128）、`deviceId`、`sim`、`from` / `to`（`YYYY-MM-DD`，按服务时区含当天）、`category`（`telecom/parcel/otp/bank/ad/risk/other`）、`unread=1`、`starred=1`。只有分页接口使用 `limit`（1–100，默认 30）与 `offset`（从 0 开始）。设备接收接口每来源 IP 每分钟 120 次。
 

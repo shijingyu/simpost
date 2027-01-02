@@ -65,7 +65,11 @@
 3. **解析测试与字段映射**：先用虚构请求检查发件人、正文、卡槽、分类和提取结果，再保存映射。解析测试不会入库。实际转发后，在 **接收日志** 里查看是否收到、去重或拒绝。
 4. **可选 MQTT**：填写已有 MQTT 5 Broker 的地址和主题前缀，先测试再启用。简信是订阅客户端，不安装 Broker。没有 MQTT 服务器时保持关闭即可。
 
-[一台设备管理多张 SIM 卡](docs/devices-sims.png) · [手机端填写卡槽和手机号](docs/mobile-sims.png) · [设备接入说明](docs/webhook-demo.png) · [Webhook 接入示例（演示密钥）](docs/webhook-receive.png)
+临时停收可选 **禁用**。要移除设备，在正式后台 **设备管理 → 删除**，核对设备名称和 ID 后点 **确认删除**。接收密钥立即失效，SIM 登记、字段映射、未拼完的长短信分段和待推送任务会清除。已提交的通知无法撤回，独立的发送线路不受影响。
+
+**删除设备不会删除历史短信。** 在收件箱点 **筛选 → 设备**，选择标有「已删除」的原 ID，仍可查看和导出。为避免新旧短信混在一起，有历史短信的 ID 不能复用；重新接入请换用新 ID。
+
+[设备管理与多张 SIM 卡](docs/devices-sims.png) · [手机端删除确认](docs/mobile-device-delete.png) · [手机端填写卡槽和手机号](docs/mobile-sims.png) · [设备接入说明](docs/webhook-demo.png) · [Webhook 接入示例（演示密钥）](docs/webhook-receive.png)
 
 [![接收设置与按设备生成的 Webhook 示例](https://cdn.jsdelivr.net/gh/shijingyu/simpost@v0.7.1/docs/receive.png)](docs/receive.png)
 

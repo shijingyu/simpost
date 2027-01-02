@@ -125,9 +125,14 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
   const one = (sql, ...args) => db.prepare(sql).get(...args)
   const all = (sql, ...args) => db.prepare(sql).all(...args)
   const run = (sql, ...args) => db.prepare(sql).run(...args)
-  if (!all('PRAGMA table_info(devices)').some(col => col.name === 'sealedToken')) {
-    db.exec('ALTER TABLE devices ADD COLUMN sealedToken BLOB')
-  }
+  const deviceColumns = all('PRAGMA table_info(devices)').map(col => col.name)
+  if (!deviceColumns.includes('sealedToken')) db.exec('ALTER TABLE devices ADD COLUMN sealedToken BLOB')
+  if (!deviceColumns.includes('deleted')) db.exec('ALTER TABLE devices ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
+  // Only historical messages may hold a deleted ID. Release it with the last message.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS release_device_id AFTER DELETE ON messages BEGIN
+    DELETE FROM devices WHERE id=OLD.deviceId AND deleted=1
+      AND NOT EXISTS (SELECT 1 FROM messages WHERE deviceId=OLD.deviceId);
+    END`)
   const notifier = createNotifier({ db, config: config.wechat, timezone: config.timezone })
   const push = createPush({ db, initial: config.httpPush, timezone: config.timezone, persist, changed })
   let rules = JSON.parse(one('SELECT rules FROM extraction')?.rules || '[]')
@@ -154,16 +159,48 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
     return value
   }
   function getDevice(id) {
-    const row = one('SELECT id,name,enabled,mapping FROM devices WHERE id=?', id)
+    const row = one('SELECT id,name,enabled,mapping FROM devices WHERE id=? AND deleted=0', id)
     return row && { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping) }
   }
   function simSettings(id) {
     const sims = all('SELECT sim,phone FROM device_sims WHERE deviceId=? ORDER BY rowid', id)
     return { sims, simRevision: hash(JSON.stringify(sims)).toString('hex') }
   }
+  function adminDevice({ tokenHash, ...row }) {
+    const slots = simSettings(row.id)
+    // Bind confirmation to this device and configuration, not changing inbox counters.
+    const version = [row.id, row.name, row.enabled, row.mapping, slots.simRevision, Buffer.from(tokenHash).toString('hex')]
+    return { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping), ...slots,
+      deleteRevision: hash(JSON.stringify(version)).toString('hex') }
+  }
+  function deleteDevice(id, input) {
+    check(input.confirm === true && typeof input.deleteRevision === 'string', '请确认删除设备')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = one('SELECT id,name,enabled,mapping,tokenHash FROM devices WHERE id=? AND deleted=0', id)
+      check(row, '设备不存在', 404)
+      check(input.deleteRevision === adminDevice(row).deleteRevision, '设备已变更，请刷新后重新确认', 409)
+      run('DELETE FROM device_sims WHERE deviceId=?', id)
+      run('DELETE FROM sms_segments WHERE deviceId=?', id)
+      for (const queue of ['push_queue', 'notify_queue']) {
+        run(`DELETE FROM ${queue} WHERE state IN ('pending','sending') AND messageId IN
+          (SELECT id FROM messages WHERE deviceId=?)`, id)
+      }
+      if (one('SELECT 1 FROM messages WHERE deviceId=? LIMIT 1', id)) {
+        run(`UPDATE devices SET deleted=1,enabled=0,name=id,mapping='{}',lastSeen=NULL,
+          sealedToken=NULL,tokenHash=zeroblob(32) WHERE id=?`, id)
+      } else run('DELETE FROM devices WHERE id=?', id)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    changed()
+    return { ok: true }
+  }
   // Only called by authenticated administration routes. Never add to summaries or MCP.
   function webhookKey(id, supplied) {
-    const row = one('SELECT tokenHash,sealedToken FROM devices WHERE id=?', id)
+    const row = one('SELECT tokenHash,sealedToken FROM devices WHERE id=? AND deleted=0', id)
     check(row, '设备不存在', 404)
     if (supplied !== undefined) {
       check(text(supplied, 256) && timingSafeEqual(hash(supplied), row.tokenHash), '原设备密钥不匹配，未做更改')
@@ -176,9 +213,12 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
   }
   function device(action, id, input) {
     check(validId(id), '设备 ID 只能使用 1–48 位英文、数字、下划线或短横线')
+    if (action === 'delete') return deleteDevice(id, input)
     const old = getDevice(id)
-    if (action === 'create') check(!old, '设备 ID 已存在', 409)
-    else check(old, '设备不存在', 404)
+    if (action === 'create') {
+      check(!old, '设备 ID 已存在', 409)
+      check(!one('SELECT 1 FROM devices WHERE id=? AND deleted=1', id), '该 ID 仍有历史短信，请使用其他设备 ID', 409)
+    } else check(old, '设备不存在', 404)
     const token = randomBytes(32).toString('base64url')
     if (action === 'rotate') run('UPDATE devices SET tokenHash=?,sealedToken=? WHERE id=?', hash(token), keys.seal(id, token), id)
     else {
@@ -207,7 +247,7 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
     return action === 'update' ? { ...getDevice(id), ...simSettings(id) } : { id, token }
   }
   function accept(deviceId, token, { sim = 'sim1', sender, content, receivedAt = Date.now(), externalId = '', multipart }) {
-    const dev = one('SELECT enabled,tokenHash FROM devices WHERE id=?', deviceId)
+    const dev = one('SELECT enabled,tokenHash FROM devices WHERE id=? AND deleted=0', deviceId)
     check(dev?.enabled && text(token, 256) && timingSafeEqual(dev.tokenHash, hash(token)), '设备或密钥无效', 401)
     const now = Date.now()
     const validBody = multipart ? typeof content === 'string' && content.length && content.length <= 8192 && !content.includes('\0') && content.isWellFormed() : text(content, 8192)
@@ -298,15 +338,16 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
     parcels: counts.parcel, categories: counts, timezone: config.timezone }
   }
   function devices(ai = false) {
-    return all(`SELECT d.id,d.name,d.enabled,d.lastSeen,d.mapping,count(m.id) count
-      FROM devices d LEFT JOIN messages m ON d.id=m.deviceId GROUP BY d.id ORDER BY d.id`).map(row => ai
+    return all(`SELECT d.id,d.name,d.enabled,d.lastSeen,d.mapping,d.tokenHash,count(m.id) count
+      FROM devices d LEFT JOIN messages m ON d.id=m.deviceId WHERE d.deleted=0 GROUP BY d.id ORDER BY d.id`).map(row => ai
       ? { id: mcpOriginal ? row.id : safeLabel(row.id), name: mcpOriginal ? row.name : safeLabel(row.name), enabled: !!row.enabled, count: row.count, lastSeen: row.lastSeen }
-      : { ...row, enabled: !!row.enabled, mapping: JSON.parse(row.mapping), ...simSettings(row.id) })
+      : adminDevice(row))
   }
-  function cards(f, ai = false) {
+  function cards(f, ai = false, inventoryOnly = false) {
     // Pick each metric independently: a later data-only notice must not erase the balance.
     const { where, params } = filters(f, ai)
-    const rows = all(`WITH selected AS (SELECT id,deviceId,sim,receivedAt,balance,dataMB FROM messages ${where}),
+    const scope = inventoryOnly ? 'AND deviceId IN (SELECT id FROM devices WHERE deleted=0)' : ''
+    const rows = all(`WITH selected AS (SELECT id,deviceId,sim,receivedAt,balance,dataMB FROM messages ${where} ${scope}),
       ranks AS (SELECT *,row_number() OVER (PARTITION BY deviceId,sim ORDER BY balance IS NULL, receivedAt DESC,id DESC) b,
       row_number() OVER (PARTITION BY deviceId,sim ORDER BY dataMB IS NULL, receivedAt DESC,id DESC) t FROM selected)
       SELECT deviceId,sim,max(receivedAt) lastSeen,count(*) count,
@@ -316,7 +357,9 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
     return ai ? rows.map(r => ({ ...r, deviceId: safeLabel(r.deviceId), sim: safeLabel(r.sim) })) : rows
   }
   function summary() {
-    const inventory = devices(), visible = cards({})
+    const inventory = devices(), visible = cards({}, false, true)
+    const archivedCards = all(`SELECT DISTINCT deviceId,sim FROM messages WHERE deviceId IN
+      (SELECT id FROM devices WHERE deleted=1) ORDER BY deviceId,sim`)
     const seen = new Set(visible.map(c => `${c.deviceId}:${c.sim}`))
     for (const { id, sims } of inventory) {
       for (const { sim } of sims) {
@@ -324,12 +367,12 @@ export function openStore(filename, config, changed = () => {}, persist = null) 
           balance: null, balanceAt: null, dataMB: null, dataAt: null })
       }
     }
-    return { ...stats({}), devices: inventory, cards: visible, settings, rules, mcpOriginal, notify: notifier.status(), httpPush: push.status(),
+    return { ...stats({}), devices: inventory, cards: visible, archivedCards, settings, rules, mcpOriginal, notify: notifier.status(), httpPush: push.status(),
       recentParcels: list({ category: 'parcel', limit: 6 }).items }
   }
   function query(tool, f) {
     switch (tool) {
-      case 'sms_devices': return { devices: devices(true), cards: cards({}, !mcpOriginal) }
+      case 'sms_devices': return { devices: devices(true), cards: cards({}, !mcpOriginal, true) }
       case 'sms_statistics': return stats(f, !mcpOriginal)
       case 'sms_balance': {
         const items = cards(f, !mcpOriginal), start = integer(f.offset ?? 0, Number.MAX_SAFE_INTEGER, 0)

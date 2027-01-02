@@ -552,10 +552,12 @@ function select(name, values, placeholder) {
 }
 function filterDialog() {
   const devices = summary.devices.map(d => [d.id, `${d.name} · ${d.id}`]);
+  const archived = summary.archivedCards || [];
+  for (const id of new Set(archived.map(c => c.deviceId))) devices.push([id, `${id}（已删除）`]);
   const device = select('deviceId', devices, '全部设备'), slot = select('sim', [], '全部 SIM 卡');
   function options(selected) {
     const cards = new Map();
-    for (const c of summary.cards) {
+    for (const c of [...summary.cards, ...archived]) {
       if (device.value && device.value !== c.deviceId) continue;
       cards.set(c.sim, cards.has(c.sim) ? c.sim : simLabel(c));
     }
@@ -757,6 +759,17 @@ function toggleDevice(d) {
     toast(`已${verb}设备`); refresh();
   }, d.enabled);
 }
+function deleteDevice(d) {
+  modal('删除设备？', [
+    div('identity', span('tile', icon('devices')), div('', el('h3', {}, d.name), el('small', {}, d.id))),
+    div('warning', icon('risk'), '接收密钥将立即失效，SIM 卡登记和字段映射将永久删除。只想暂停收件，请选择「禁用」。'),
+    el('p', {}, '历史短信会保留，仍可在收件箱按设备 ID 筛选。有历史短信时，不能用原 ID 添加新设备。'),
+    muted('将取消本设备待推送的通知，已提交的通知无法撤回。单独配置的发送线路不受影响。')
+  ], [cancel(), submit('确认删除', 'danger')], async () => {
+    await api(`devices/${encodeURIComponent(d.id)}`, 'DELETE', {confirm: true, deleteRevision: d.deleteRevision});
+    closeDialog(); toast('设备已删除，历史短信已保留'); refresh();
+  });
+}
 function devicesPage() {
   const add = () => btn('添加设备', 'plus', () => deviceDialog(), 'btn primary');
   $('actions').replaceChildren(...(demoMode ? [btn('接收设置', 'receive', () => navigate('receive'))] : [add()]));
@@ -776,7 +789,8 @@ function devicesPage() {
       div('device-actions', btn('接入说明', null, () => deviceInstructions(d), 'link'),
         demoMode ? muted('演示设备 · 不接收外部上报') : [btn('编辑', null, () => deviceDialog(d), 'link'),
           btn('重置密钥', null, () => rotate(d), 'link'),
-          btn(d.enabled ? '禁用' : '启用', null, () => toggleDevice(d), d.enabled ? 'link red' : 'link')]));
+          btn(d.enabled ? '禁用' : '启用', null, () => toggleDevice(d), 'link'),
+          btn('删除', 'trash', () => deleteDevice(d), 'link red')]));
   });
   $('view').replaceChildren(div('help', icon('sim', 20), '同一设备的多张卡共用接收地址和密钥。点「管理 SIM 卡」添加卡槽和手机号，点卡片查看该卡的短信。'),
     devices.length ? div('card-grid', devices) : panel(empty('devices', '接入第一台设备', '创建专属的接收地址和密钥，再将它们填入设备的短信转发工具。', add())));
