@@ -23,6 +23,7 @@ const symbols = {
   send: 'M22 2 2 10l8 4 4 8 8-20ZM10 14 22 2',
   receive: 'M12 2v12m-5-5 5 5 5-5M6 5H4L2 15v5a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-5L20 5h-2M2 15h5l2 3h6l2-3h5',
   code: 'M7 7 2 12l5 5M17 7l5 5-5 5M14 4l-4 16',
+  pushplus: 'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2ZM8 10.5h8M12 6.5v8',
   external: 'M14 3h7v7M21 3 10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
   inbox: 'M3 13h5l2 3h4l2-3h5M3 13l3-8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1l3 8v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   overview: 'M3 4h7v9H3zM14 4h7v5h-7zM14 13h7v7h-7zM3 17h7v3H3z',
@@ -85,7 +86,7 @@ const panel = (...children) => el('section', {class: 'panel'}, ...children);
 const panelHead = (title, ...actions) => div('panel-head', el('h2', {}, title), ...actions);
 
 const categories = new Map(Object.entries({telecom: '运营商', parcel: '快递', otp: '验证码', bank: '银行', ad: '广告', risk: '风险', other: '其他'}));
-const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '短信发送'], ['bell', '信息推送'], ['mcp', 'AI与MCP'], ['server', '系统与备份'] ];
+const pages = [ ['inbox', '收件箱'], ['overview', '用量与快递'], ['devices', '设备管理'], ['receive', '接收设置'], ['send', '发送短信'], ['bell', '信息推送'], ['mcp', 'AI与MCP'], ['server', '系统与备份'] ];
 const pageSize = 30;
 let summary, source, toastTimer, searchTimer, fallbackTimer, unmountMcp, pushPage;
 let session = 0, request = 0, page = 'inbox', filters = {}, offset = 0;
@@ -262,7 +263,7 @@ async function start() {
 }
 function drawNav() {
   $('nav').replaceChildren(...pages.map(([id, name]) => {
-    const link = el('button', {type: 'button', 'aria-current': page === id ? 'page' : null, onclick: () => {
+    const link = el('button', {type: 'button', 'aria-label': id === 'send' ? name : null, 'aria-current': page === id ? 'page' : null, onclick: () => {
       if (page !== id) navigate(id);
       else window.scrollTo(0, 0);
     }},

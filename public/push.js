@@ -1,18 +1,23 @@
-// Keep the WeChat form and any Webhook draft mounted across tab switches and SSE updates.
+// One shared list revision and delivery feed, with a separate draft per provider.
 export function mountPush(root, wechat, ui) {
-  const {el, div, span, icon, btn, field, input, submit, panel, panelHead, muted, api,
+  const {el, div, span, icon, btn, field, input, submit, panel, muted, api,
     confirmAction, time, pill, demoMode} = ui;
-  const wechatTab = btn('微信通知', 'bell', () => select(false), 'tab');
-  const httpTab = btn('Webhook 推送', 'code', () => select(true), 'tab');
-  const tabs = el('div', {class: 'tabs push-tabs', role: 'group', 'aria-label': '推送方式'}, wechatTab, httpTab);
+  const providers = {wechat: '微信通知', webhook: 'Webhook 推送', pushplus: 'PushPlus', feishu: '飞书机器人'};
+  const symbols = {wechat: 'bell', webhook: 'code', pushplus: 'pushplus', feishu: 'send'};
+  const buttons = Object.entries(providers).map(([key, label]) => {
+    const button = btn(label, symbols[key], () => select(key), 'tab');
+    button.dataset.provider = key;
+    return button;
+  });
+  const tabs = el('div', {class: 'tabs push-tabs', role: 'group', 'aria-label': '推送方式'}, buttons);
   const http = div('stack');
-  let saved, editing, busy = false;
-  const tests = new Map(), rows = new Map();
+  let saved, editing, provider, busy = false;
+  const tests = new Map(), rows = new Map(), drafts = new Map();
+  const currentChannels = () => saved.channels.filter(ch => (ch.type || 'webhook') === provider);
   const plainRisk = 'HTTP 会明文传输地址、短信和密钥，仅限可信内网。';
   const risk = '将推送设备信息、发件人、本机号码和所有新短信原文，包括验证码和银行短信。';
   const groupRisk = '群内所有成员都能看到短信和验证码。';
   const riskFor = (type, topic) => risk + (type === 'feishu' || (type === 'pushplus' && topic) ? groupRisk : '');
-  const providers = {webhook: '通用 Webhook', pushplus: 'PushPlus', feishu: '飞书机器人'};
   const feishuPrefix = 'https://open.feishu.cn/open-apis/bot/v2/hook/';
   const resetNotice = '将取消本通道待推送任务（含重试）并重置统计，其他通道不受影响。';
   const reason = error => error instanceof TypeError ? '连接失败，请检查网络后重试' : error.message;
@@ -20,7 +25,6 @@ export function mountPush(root, wechat, ui) {
   const check = name => input(name, {type: 'checkbox'});
   const consent = (node, text) => el('label', {class: 'push-consent'}, node, span('', text));
   const enabled = input('enabled', {type: 'checkbox', role: 'switch'});
-  const type = el('select', {name: 'type'}, Object.entries(providers).map(([value, label]) => el('option', {value}, label)));
   const name = input('name', {maxlength: 40, required: true, placeholder: '例如：家庭提醒'});
   const secret = (name, attrs) => input(name, {type: 'password', autocomplete: 'new-password',
     autocapitalize: 'none', spellcheck: 'false', ...attrs});
@@ -51,10 +55,11 @@ export function mountPush(root, wechat, ui) {
   const cancel = btn('取消', null, () => showList());
   const add = btn('添加通道', 'plus', () => edit({}), 'btn primary');
   const feedback = el('p', {role: 'status', class: 'push-feedback'});
-  const reload = btn('重新加载', 'refresh', () => {
-    if (!editing) return request();
-    confirmAction('重新加载配置？', '未保存的 Webhook 修改将丢失。', '重新加载', () => { request(); });
-  }, 'link');
+  function refreshList() {
+    if (!editing && !drafts.size) return request();
+    confirmAction('重新加载配置？', '各推送通道未保存的修改将丢失。', '重新加载', () => { request(); });
+  }
+  const reload = btn('重新加载', 'refresh', refreshList, 'link');
   const message = div('split push-message', feedback, reload);
   const addressHint = el('small');
   const address = div('field', el('label', {class: 'label', for: url.id}, 'Webhook URL'),
@@ -70,37 +75,64 @@ export function mountPush(root, wechat, ui) {
   const unsaved = el('small', {class: 'push-draft'});
   const title = el('h2');
   const form = el('form', {id: 'webhook-push', class: 'settings', autocomplete: 'off'},
-    panel(div('panel-head', title), div('inset', div('form-grid push-basics', field('通道类型', type),
-      field('通道名称', name, '1–40 个字符，名称不可重复。')), address, headers, removeHeader, pushplusFields, feishuFields),
+    panel(div('panel-head', title), div('inset', field('通道名称', name, '1–40 个字符，所有通道的名称不能重复。'),
+      address, headers, removeHeader, pushplusFields, feishuFields),
       el('label', {class: 'switch-row'}, div('', el('h3', {}, '启用此通道'),
         el('small', {}, '可先保存为停用状态，再从列表测试推送。')), enabled),
       div('inset', div('warning', icon('risk'), warning), approve, approvePlain, unsaved)),
     div('push-actions', cancel, save));
   const channels = div('push-rows');
-  const list = el('section', {id: 'push-channels', class: 'panel'}, panelHead('Webhook 通道', add), channels);
+  const listTitle = el('h2');
+  const list = el('section', {id: 'push-channels', class: 'panel'}, div('panel-head', listTitle, add), channels);
   const body = div('stack', list, form, message);
   const status = el('aside', {id: 'push-status', class: 'panel inset'});
   const sample = {event: 'sms.received', id: '唯一字符串', device: '设备ID', sim_slot: 1,
     from: '10690000', to: '本机号码', content: '短信正文', received_at: '2027-01-02T00:05:00+08:00'};
-  const guide = el('aside', {class: 'panel inset push-guide'}, el('h3', {}, '接收说明'),
-    muted('新短信通过 POST 分别发送到所有已启用的通道，不补发历史短信。各通道独立重试，不受微信规则和静默时段限制。'),
-    muted('通用 Webhook：请在 5 秒内返回 2xx 状态码，并按 id 去重。'),
-    el('details', {}, el('summary', {}, '查看 JSON 示例'), el('pre', {}, JSON.stringify(sample, null, 2))),
-    muted('平台返回 HTTP 2xx 也可能失败。PushPlus 的 code=200 仅表示已受理，不代表送达。飞书机器人需返回 code=0。'),
-    muted('可重试的失败会在 10 秒、60 秒、300 秒后依次重试，最多 3 次。PushPlus 受限（code=900）不重试。飞书请求体超过 20 KB 时不发送，也不截断。'));
+  const guides = {
+    webhook: [muted('请在 5 秒内返回 HTTP 2xx，并按 id 去重。'),
+      el('details', {}, el('summary', {}, '查看 JSON 示例'), el('pre', {}, JSON.stringify(sample, null, 2)))],
+    pushplus: [muted('填写 Token，群组编码留空默认发给自己。发到群组时，所有成员都能看到短信和验证码。'),
+      muted('code=200 表示平台已受理，不代表送达。账号受限（code=900）时不重试。')],
+    feishu: [muted('从飞书群的自定义机器人复制 Webhook 地址。若开启了签名或关键词校验，请填写相应设置。'),
+      muted('飞书返回 code=0 才算成功。请求体超过 20 KB 时不发送，也不截断。')],
+  };
+  const guide = el('aside', {class: 'panel inset push-guide'});
   const grid = div('settings-grid', body, div('stack', status, guide));
   if (demoMode) http.append(div('help', '仅供预览，不会读取真实配置、保存设置或发送请求。'));
   list.hidden = form.hidden = status.hidden = true;
   http.append(grid);
   root.replaceChildren(tabs, wechat, http);
 
-  function select(webhook) {
-    wechat.hidden = webhook;
-    http.hidden = !webhook;
-    wechatTab.setAttribute('aria-pressed', !webhook);
-    httpTab.setAttribute('aria-pressed', webhook);
+  function select(key) {
+    wechat.hidden = key !== 'wechat';
+    http.hidden = !wechat.hidden;
+    for (const button of buttons) button.setAttribute('aria-pressed', button.dataset.provider === key);
     mask();
-    if (webhook && !saved) request();
+    if (key === 'wechat') return;
+    if (provider === key && saved) return;
+    if (editing) {
+      // Drafts never leave this page. Keep the fields separate, even for the
+      // two providers that both accept a URL. Never cache a revealed URL state.
+      const fields = [...form.querySelectorAll('input')].map(node => {
+        const prop = node.type === 'checkbox' ? 'checked' : 'value';
+        return [node, prop, node[prop]];
+      });
+      drafts.set(provider, {id: editing.id, fields});
+    }
+    provider = key;
+    listTitle.textContent = {webhook: 'Webhook 通道', pushplus: 'PushPlus 通道', feishu: '飞书机器人通道'}[key];
+    guide.replaceChildren(el('h3', {}, '接收说明'), ...guides[key],
+      muted('新短信会发给所有已启用的推送通道，不补发历史短信。微信通知规则和静默时段不影响这些通道。'),
+      muted('各通道独立重试，间隔为 10 秒、60 秒和 300 秒。'));
+    if (!saved) return request();
+    showList();
+    const draft = drafts.get(key);
+    if (draft) {
+      drafts.delete(key);
+      edit(draft.id ? currentChannels().find(ch => ch.id === draft.id) : {}, false);
+      for (const [node, prop, value] of draft.fields) node[prop] = value;
+      sync();
+    }
   }
   function delivery(node, ch) {
     const stats = ch.status || {};
@@ -117,7 +149,8 @@ export function mountPush(root, wechat, ui) {
       const value = stats.channels.find(item => item.id === ch.id);
       if (value) {
         ch.status = value;
-        delivery(rows.get(ch.id).stats, ch);
+        const row = rows.get(ch.id);
+        if (row) delivery(row.stats, ch);
       }
     }
     if (editing?.id) renderOverview();
@@ -130,10 +163,10 @@ export function mountPush(root, wechat, ui) {
       status.replaceChildren(div('split', el('h3', {}, editing.name), badge(editing)), origin(editing), stats);
       return;
     }
-    const total = saved.channels.length, active = saved.channels.filter(ch => ch.enabled).length;
-    status.replaceChildren(div('split', el('h3', {}, '推送概览'), pill(`已启用 ${active} 个`, !!active)),
-      muted(`已配置 ${total} / ${saved.maxChannels} 个通道。保存后可单独测试，测试仅向该通道发送一条模拟短信，不重试、不计入统计。`),
-      el('small', {}, '为保护密钥，仅显示地址的协议、主机和端口。'));
+    const group = currentChannels(), active = group.filter(ch => ch.enabled).length;
+    status.replaceChildren(div('split', el('h3', {}, '推送概览'), pill(`已启用 ${active} / ${group.length}`, !!active)),
+      muted('测试仅向选中的通道发送一条模拟短信，不重试、不计入统计。'),
+      el('small', {}, `Webhook、PushPlus 和飞书共用 ${saved.maxChannels} 个名额，已使用 ${saved.channels.length} 个。`));
   }
   const badge = ch => pill(ch.enabled ? '已启用' : '已停用', ch.enabled);
   function origin(ch) {
@@ -145,8 +178,7 @@ export function mountPush(root, wechat, ui) {
     } else {
       detail = ch.headerSet ? `请求头：${ch.headerName}（值已隐藏）` : '未设置请求头';
     }
-    return div('push-origin', div('push-target', span('push-kind', providers[ch.type || 'webhook']),
-      el('code', {}, ch.origin)), el('small', {}, detail));
+    return div('push-origin', el('code', {}, ch.origin), el('small', {}, detail));
   }
   function card(ch) {
     const toggle = btn(ch.enabled ? '停用' : '启用', 'power', () => {
@@ -167,7 +199,7 @@ export function mountPush(root, wechat, ui) {
     const buttons = [test, btn('编辑', 'edit', () => edit(ch), 'link'), toggle, remove];
     rows.set(ch.id, {stats, result, buttons});
     delivery(stats, ch);
-    const symbol = ch.type === 'pushplus' ? 'bell' : ch.type === 'feishu' ? 'send' : 'code';
+    const symbol = symbols[provider];
     return el('article', {class: 'push-channel inset', 'data-type': ch.type || 'webhook'},
       div('split', div('identity', span('tile', icon(symbol)), el('h3', {}, ch.name)), badge(ch)),
       origin(ch), stats, div('push-controls', buttons), result);
@@ -199,9 +231,11 @@ export function mountPush(root, wechat, ui) {
     editing = null;
     clearCredentials();
     rows.clear();
-    channels.replaceChildren(...saved.channels.map(card));
-    if (!saved.channels.length) channels.append(div('empty', span('empty-art', icon('code', 36)),
-      el('h3', {}, '还没有 Webhook 通道'), muted('添加通用 Webhook、PushPlus 或飞书机器人，先测试，再启用推送。')));
+    const group = currentChannels();
+    channels.replaceChildren(...group.map(card));
+    if (!group.length) channels.append(div('empty', span('empty-art', icon(symbols[provider], 36)),
+      el('h3', {}, `还没有 ${listTitle.textContent}`), muted(saved.channels.length >= saved.maxChannels ?
+        '已达到通道总数上限。请先删除不再使用的通道。' : '添加通道后，可先测试再启用。')));
     form.hidden = message.hidden = true;
     list.hidden = false;
     renderOverview();
@@ -214,7 +248,7 @@ export function mountPush(root, wechat, ui) {
   }
   function configureFields(ch) {
     clearCredentials();
-    const webhook = type.value === 'webhook', pushplus = type.value === 'pushplus', feishu = type.value === 'feishu';
+    const webhook = provider === 'webhook', pushplus = provider === 'pushplus', feishu = provider === 'feishu';
     address.hidden = pushplus;
     headers.hidden = !webhook;
     removeHeader.hidden = !webhook || !ch.headerSet;
@@ -243,10 +277,9 @@ export function mountPush(root, wechat, ui) {
     unsaved.textContent = `更改${config}或启用状态${resetNotice}仅改名保留任务与统计。`;
     unsaved.hidden = !ch.id;
   }
-  function edit(ch) {
+  function edit(ch, focus = true) {
     editing = ch;
-    title.textContent = ch.id ? '编辑通道' : '添加通道';
-    type.value = ch.type || 'webhook';
+    title.textContent = `${ch.id ? '编辑' : '添加'} ${listTitle.textContent}`;
     name.value = ch.name || '';
     enabled.checked = !!ch.enabled;
     configureFields(ch);
@@ -254,9 +287,10 @@ export function mountPush(root, wechat, ui) {
     form.hidden = false;
     renderOverview();
     sync();
-    name.focus();
+    if (focus) name.focus();
   }
   function sync() {
+    for (const button of buttons) button.disabled = busy && !!saved;
     if (!saved) return;
     const locked = busy || demoMode;
     add.disabled = locked || saved.channels.length >= saved.maxChannels;
@@ -266,17 +300,16 @@ export function mountPush(root, wechat, ui) {
       row.buttons.forEach(button => { button.disabled = locked || !!test?.pending; });
       row.result.classList.toggle('error', !!test?.error);
       row.result.textContent = test?.message || '';
-      if (test?.reload) row.result.append(btn('重新加载', 'refresh', () => request(), 'link'));
+      if (test?.reload) row.result.append(btn('重新加载', 'refresh', refreshList, 'link'));
     }
     if (!editing) return;
-    const webhook = type.value === 'webhook', pushplus = type.value === 'pushplus', feishu = type.value === 'feishu';
+    const webhook = provider === 'webhook', pushplus = provider === 'pushplus', feishu = provider === 'feishu';
     const renamed = headerName.value !== (editing.headerName || defaultName);
     const changed = name.value.trim() !== editing.name || enabled.checked !== editing.enabled ||
       (!pushplus && url.value.trim()) || (webhook && (headerValue.value || renamed || clearHeader.checked)) ||
       (pushplus && (token.value.trim() || topic.value.trim() !== (editing.topic || ''))) ||
       (feishu && (signingKey.value.trim() || clearSecret.checked || keyword.value.trim() !== (editing.keyword || '')));
     const active = enabled.checked, isPlain = webhook && /^http:/i.test(url.value.trim() || editing.origin);
-    type.disabled = locked || !!editing.id;
     name.disabled = enabled.disabled = cancel.disabled = locked;
     url.disabled = reveal.disabled = locked || pushplus;
     clearHeader.disabled = locked || removeHeader.hidden;
@@ -289,7 +322,7 @@ export function mountPush(root, wechat, ui) {
     clearSecret.disabled = locked || removeSecret.hidden;
     signingKey.disabled = locked || !feishu || clearSecret.checked;
     signingKey.placeholder = editing.secretSet && !url.value.trim() && !clearSecret.checked ? '留空沿用原密钥' : '不使用时留空';
-    warning.textContent = riskFor(type.value, topic.value.trim());
+    warning.textContent = riskFor(provider, topic.value.trim());
     approve.hidden = !active;
     approvePlain.hidden = !active || !isPlain;
     content.disabled = locked || approve.hidden;
@@ -298,14 +331,7 @@ export function mountPush(root, wechat, ui) {
       (token.required && !token.value.trim()) ||
       (active && (!content.checked || (isPlain && !plain.checked)));
   }
-  type.addEventListener('change', () => {
-    if (!editing || editing.id) return;
-    configureFields(editing);
-    message.hidden = true;
-    sync();
-  });
   form.addEventListener('input', event => {
-    if (event.target === type) return;
     if ([url, enabled, token, topic, signingKey, clearSecret, keyword].includes(event.target)) content.checked = plain.checked = false;
     if (clearHeader.checked) headerValue.value = '';
     if (clearSecret.checked) signingKey.value = '';
@@ -315,7 +341,7 @@ export function mountPush(root, wechat, ui) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!editing || save.disabled) return;
-    const data = {type: type.value, name: name.value.trim(), enabled: enabled.checked};
+    const data = {type: provider, name: name.value.trim(), enabled: enabled.checked};
     if (editing.id) data.id = editing.id;
     if (data.type === 'pushplus') {
       if (token.value.trim()) data.token = token.value.trim();
@@ -355,7 +381,7 @@ export function mountPush(root, wechat, ui) {
       ]} : await api('push', method, data && {revision: saved.revision, ...data});
       if (!http.isConnected) return;
       saved = result;
-      if (method === 'GET') tests.clear();
+      if (method === 'GET') { tests.clear(); drafts.clear(); }
       else tests.delete(data.id);
       showList();
       message.hidden = method === 'GET';
@@ -372,10 +398,11 @@ export function mountPush(root, wechat, ui) {
     }
   }
   function clearDraft() {
+    drafts.clear();
     if (editing && saved) showList();
     else clearCredentials();
   }
-  select(false);
+  select('wechat');
   window.addEventListener('pagehide', clearDraft);
   return {update, dispose() {
     window.removeEventListener('pagehide', clearDraft);

@@ -111,7 +111,7 @@ export function mountSend(ui) {
         if (!refresh.isConnected) return;
         saved.logs = data.logs;
         logs();
-        toast(saved.revision === data.revision ? '发送记录已刷新' : '线路已在其他页面变更，请重新进入短信发送');
+        toast(saved.revision === data.revision ? '发送记录已刷新' : '线路已在其他页面变更，请重新进入「发送短信」');
       } catch (e) { if (refresh.isConnected) toast(message(e)); }
     }), 'link');
     function logs() {
