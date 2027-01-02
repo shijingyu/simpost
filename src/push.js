@@ -3,6 +3,7 @@ import { lookup } from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import { isIPv4 } from 'node:net'
+import { destination, payload, readReceipt } from './push-providers.js'
 
 const retry = [10000, 60000, 300000]
 const maxChannels = 16
@@ -38,8 +39,32 @@ function endpoint(value) {
   return url
 }
 
-function settings(data, before) {
-  const { enabled, url = before.url } = data
+function label(value, field) {
+  requireValid(typeof value === 'string' && value.length <= 64 && value.isWellFormed() &&
+    !/[\p{Cc}\p{Cf}]/u.test(value), `${field}不能包含控制字符或超过 64 个字符`)
+  return value.trim()
+}
+
+function settings(data, before = defaults) {
+  const { type = before.type ?? 'webhook', enabled, url = before.url } = data
+  requireValid(['webhook', 'pushplus', 'feishu'].includes(type) && (!before.type || type === before.type), '请选择有效的通道类型，已保存的通道不能切换类型')
+  requireValid(typeof enabled === 'boolean', '请检查通道开关')
+  const reject = keys => requireValid(keys.every(key => data[key] === undefined), '请只填写当前通道类型的设置')
+  if (type !== 'webhook') reject(['headerName', 'headerValue'])
+  if (type !== 'feishu') reject(['secret', 'keyword'])
+  if (type !== 'pushplus') reject(['token', 'topic'])
+  if (type === 'pushplus') {
+    reject(['url'])
+    const { token = before.token, topic = before.topic ?? '' } = data
+    requireValid(typeof token === 'string' && /^[!-~]{1,512}$/.test(token), '请填写有效的 PushPlus Token')
+    return { type, enabled, token, topic: label(topic, '群组编码') }
+  }
+  if (type === 'feishu') {
+    requireValid(typeof url === 'string' && /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[a-zA-Z0-9_-]{1,256}$/.test(url), '请填写飞书群自定义机器人的 HTTPS Webhook 地址')
+    const { secret = url === before.url ? before.secret : '', keyword = before.keyword ?? '' } = data
+    requireValid(typeof secret === 'string' && /^[!-~]{0,512}$/.test(secret), '请检查飞书签名密钥')
+    return { type, enabled, url, secret, keyword: label(keyword, '机器人关键词') }
+  }
   requireValid(typeof enabled === 'boolean' && typeof url === 'string', '请检查 Webhook 设置')
   if (url) endpoint(url)
   else requireValid(!enabled, '请先填写 Webhook URL')
@@ -50,7 +75,7 @@ function settings(data, before) {
     requireValid(url && typeof name === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(name) && !reserved.test(name), '请检查自定义请求头名称')
     requireValid(typeof value === 'string' && /^[ -~]{1,1024}$/.test(value) && value.trim() === value, '请求头值须为可见 ASCII 字符，不能包含换行或首尾空格')
   }
-  return { enabled, url, headerName: value ? name : '', headerValue: value }
+  return { type, enabled, url, headerName: value ? name : '', headerValue: value }
 }
 
 // Validate the address actually used for the socket. Never follow redirects, inherit
@@ -64,8 +89,11 @@ function resolveHost(host, options, done) {
 }
 
 function post(target, data, signal) {
-  const url = endpoint(target.url)
-  const body = Buffer.from(JSON.stringify(data))
+  const url = endpoint(destination(target))
+  const body = Buffer.from(JSON.stringify(payload(target, data)))
+  if (target.type === 'feishu' && body.length > 20 * 1024) {
+    return Promise.resolve({ ok: false, statusCode: null, error: '消息超过飞书 20 KB 限制，未发送', permanent: true })
+  }
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length }
   if (target.headerValue) headers[target.headerName] = target.headerValue
   const client = url.protocol === 'https:' ? https : http
@@ -80,6 +108,7 @@ function post(target, data, signal) {
     const req = client.request(url, { method: 'POST', headers, agent: false, signal, lookup: resolveHost,
       family: 4, rejectUnauthorized: true, minVersion: 'TLSv1.2' }, res => {
       const statusCode = res.statusCode, ok = statusCode >= 200 && statusCode < 300
+      if (ok && target.type !== 'webhook') return readReceipt(target.type, res, finish)
       finish({ ok, statusCode, error: ok ? null : `HTTP ${statusCode}` })
       res.destroy()
     })
@@ -139,7 +168,7 @@ function validateList(list) {
   requireValid(list.length <= maxChannels, `最多可配置 ${maxChannels} 个通道`)
   const distinct = key => new Set(list.map(key)).size === list.length
   requireValid(distinct(c => c.id) && distinct(c => c.name.toLowerCase()), '通道名称重复', 409)
-  requireValid(distinct(c => endpoint(c.url).href), '该 Webhook URL 已有通道', 409)
+  requireValid(distinct(c => c.type === 'pushplus' ? JSON.stringify([c.token, c.topic]) : endpoint(c.url).href), '该接收目标已有通道', 409)
 }
 
 // No config write on upgrade. Preserve the old destination fingerprint until
@@ -147,6 +176,7 @@ function validateList(list) {
 function loadChannels(initial, revision) {
   if (initial?.channels === undefined) {
     const config = settings(initial ?? defaults, defaults)
+    requireValid(config.type === 'webhook', '单地址旧配置仅支持通用 Webhook')
     return config.url ? [{ id: 'default', name: defaultName, revision, ...config }] : []
   }
   requireValid(Array.isArray(initial.channels), 'Webhook 通道设置无效')
@@ -160,7 +190,16 @@ function loadChannels(initial, revision) {
 }
 
 function audience(c) {
-  return createHash('sha256').update(JSON.stringify([c.revision, c.url, c.headerName])).digest('hex')
+  // Preserve v0.11 and v0.12 queue keys exactly, including missing type.
+  const key = c.type === 'webhook' ? [c.revision, c.url, c.headerName] : c.type === 'pushplus' ?
+    [c.revision, c.type, c.token, c.topic] : [c.revision, c.type, c.url, c.keyword]
+  return createHash('sha256').update(JSON.stringify(key)).digest('hex')
+}
+
+function publicFields(c) {
+  if (c.type === 'pushplus') return { tokenSet: !!c.token, topic: c.topic }
+  if (c.type === 'feishu') return { secretSet: !!c.secret, keyword: c.keyword }
+  return { headerName: c.headerName, headerSet: !!c.headerValue }
 }
 
 export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, changed, send = post }) {
@@ -212,10 +251,10 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
   function view() {
     const stats = status()
     const list = channels.map(c => ({ id: c.id, name: c.name, enabled: c.enabled, configured: true,
-      origin: endpoint(c.url).origin, headerName: c.headerName, headerSet: !!c.headerValue,
+      type: c.type, origin: endpoint(destination(c)).origin, ...publicFields(c),
       status: stats.channels.find(s => s.id === c.id) }))
     // Old single-destination clients can still operate on zero or one channel.
-    const single = list.length === 1 ? list[0] : { enabled: false, configured: false, origin: '', headerName: '', headerSet: false }
+    const single = list.length === 1 && list[0].type === 'webhook' ? list[0] : { enabled: false, configured: false, origin: '', headerName: '', headerSet: false }
     return { ...single, revision, maxChannels, channels: list, status: stats }
   }
 
@@ -230,7 +269,7 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
     const result = await send(config, { event: 'sms.received', id: m.id, device: m.device, sim_slot: slot(m.sim),
       from: m.sender, to: m.phone, content: m.content, received_at: m.received }, signal)
     if (signal.aborted) return
-    const state = result.ok ? 'sent' : delay ? 'pending' : 'failed'
+    const state = result.ok ? 'sent' : delay && !result.permanent ? 'pending' : 'failed'
     const now = Date.now()
     finish.run(state, now, now + delay, result.statusCode, result.error, state, messageId, target)
     changed()
@@ -290,7 +329,8 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
     requireValid(data.revision === revision, 'Webhook 设置已变更，请刷新后重试', 409)
     const create = !test && method === 'POST'
     const legacy = data.id === undefined && (test || method === 'PUT')
-    requireValid(!legacy || channels.length <= 1, '请选择 Webhook 通道，请刷新页面后重试', 409)
+    requireValid(!legacy || (!channels.length || (channels.length === 1 && channels[0].type === 'webhook')), '请选择 Webhook 通道，请刷新页面后重试', 409)
+    requireValid(!legacy || data.type === undefined || data.type === 'webhook', '请通过添加通道创建新类型')
     const old = create ? null : legacy ? channels[0] : channels.find(c => c.id === data.id)
     requireValid(create || old || (legacy && !test), 'Webhook 通道不存在', 404)
     if (test) {
@@ -299,13 +339,16 @@ export function createPush({ db, initial, timezone = 'Asia/Shanghai', persist, c
       requireValid(!w.testing, '该通道正在测试推送', 409)
       w.testing = send(old, { event: 'sms.received', id: randomUUID(), device: 'simpost-test', sim_slot: 1,
         from: '10690000', to: '13800000000', content: '【简信】这是一条 Webhook 测试短信。', received_at: iso(Date.now()) }, w.controller.signal)
-      try { return await w.testing } finally { w.testing = null }
+      try {
+        const { ok, statusCode, error } = await w.testing
+        return { ok, statusCode, error }
+      } finally { w.testing = null }
     }
     requireValid(persist, '当前服务不支持保存设置', 409)
     if (method === 'DELETE' || (legacy && data.url === '' && data.enabled === false)) return old ? save(old, null) : view()
     const name = channelName(data.name === undefined ? (old?.name ?? (legacy ? defaultName : '')) : data.name)
     const config = settings(data, old ?? defaults)
-    requireValid(config.url, '请先填写 Webhook URL')
+    requireValid(destination(config), '请先填写 Webhook URL')
     requireValid(!config.enabled || data.confirmContent === true, '请确认允许推送所有新短信原文')
     requireValid(!config.enabled || !/^http:/i.test(config.url) || data.confirmPlain === true, '请确认 HTTP 明文风险')
     const unchanged = old && Object.keys(config).every(k => config[k] === old[k])

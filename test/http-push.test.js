@@ -188,3 +188,30 @@ test('Webhook 推送：多个通道独立持久化，达到上限后仍可编辑
   assert.equal(state.channels.length, 15)
   assert.ok(!read().httpPush.channels.some(c => c.id === id)); assert.equal(hits.length, 0)
 })
+
+test('平台管理：固定 HTTPS 目标，隔离凭据，拒绝旧客户端误操作，配置和备份不回显', async t => {
+  const { api, read, restart, request, file } = await fixture(t)
+  const token = randomUUID(), secret = randomUUID(), hook = randomUUID()
+  const url = `https://open.feishu.cn/open-apis/bot/v2/hook/${hook}`
+  const plus = { name: '个人', enabled: false, type: 'pushplus', token }
+  const bot = { name: '通知群', enabled: false, type: 'feishu', url, secret }
+  let state = await api('push')
+  const add = (data, status) => api('push', 'POST', { ...data, revision: state.revision }, status)
+  for (const invalid of [{ ...plus, type: 'unknown' }, { ...plus, url }, { ...plus, headerValue: token },
+    { ...plus, topic: 'a\nb' }, { ...bot, token }, { ...bot, secret: 'a\rb' }, { ...bot, keyword: 123 },
+    ...[url.replace('https:', 'http:'), url.replace('.cn/', '.cn.example.org/'), url + '?key=x', url + '/../x',
+      url.replace('open.feishu.cn', 'open.feishu.cn@localhost')].map(bad => ({ ...bot, url: bad }))]) await add(invalid, 400)
+  assert.equal(read().httpPush, undefined)
+  state = await add(plus)
+  await api('push', 'PUT', { revision: state.revision, url: '', enabled: false }, 409)
+  state = await add(bot)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  await restart(); assert.deepEqual(await api('push'), state)
+  const bytes = Buffer.from(await (await request('backup')).arrayBuffer())
+  for (const key of [token, secret, hook]) {
+    assert.ok(!JSON.stringify(state).includes(key)); assert.ok(!bytes.includes(key))
+  }
+  const id = state.channels[1].id
+  const cleared = await api('push', 'PUT', { revision: state.revision, id, enabled: false, secret: '' })
+  assert.equal(cleared.channels[1].secretSet, false); assert.equal(read().httpPush.channels[0].token, token)
+})

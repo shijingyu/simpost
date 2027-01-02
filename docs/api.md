@@ -53,13 +53,17 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/push` | 返回 `{revision,maxChannels,channels,status}`。每个通道含 `id,name,enabled,configured,origin,headerName,headerSet,status`，不返回路径、查询串或请求头值。 |
-| `POST /api/push` | 新增 `{revision,name,enabled,url,headerName?,headerValue?,confirmContent?,confirmPlain?}`。名称 1–40 字符，名称和 URL 均不可重复，最多 16 个。 |
-| `PUT /api/push` | 编辑 `{revision,id,enabled,name?,url?,headerName?,headerValue?,confirmContent?,confirmPlain?}`。省略名称或地址沿用，省略头值仅在地址和头名均未变时沿用，传空字符串清除头值。 |
+| `GET /api/push` | 返回 `{revision,maxChannels,channels,status}`。每个通道含 `id,type,name,enabled,configured,origin,status` 和下方类型专属的展示字段，不返回路径、查询串或密钥。 |
+| `POST /api/push` | 新增 `{revision,name,enabled,type?,confirmContent?,confirmPlain?}` 和下方类型专属字段。名称 1–40 字符，名称和目标不能重复，合计最多 16 个。 |
+| `PUT /api/push` | 编辑 `{revision,id,enabled,name?,type?,confirmContent?,confirmPlain?}` 和可选的类型专属字段。`type` 不能更改，省略字段默认沿用。 |
 | `DELETE /api/push` | `{revision,id}`，删除指定通道及其投递任务和统计，不删除短信。 |
 | `POST /api/push/test` | `{revision,id}`，明文 HTTP 需另传 `confirmPlain:true`。只对该通道的已保存地址发送模拟数据，返回 `{ok,statusCode,error}`，无 HTTP 响应时 `statusCode:null`。每 IP 每分钟最多 10 次。 |
 
-新增、编辑、删除均返回更新后的整个配置视图。保存为启用状态须 `confirmContent:true`，HTTP 明文另须 `confirmPlain:true`。保存和测试均以列表 `revision` 防止误用其他标签页修改后的设置，版本不符返回 409。管理接口的 `id` 是通道标识，并非推送 JSON 里的短信事件 ID。兼容 v0.11 单通道的无 ID 编辑与测试；有多个通道时，省略目标的旧请求返回 409。
+- `webhook`（新增时默认）：`url,headerName?,headerValue?`；仅地址、头名均未变时沿用头值，传空字符串清除。展示 `headerName,headerSet`。
+- `pushplus`：`token,topic?`，不允许指定 URL；空 `topic` 为个人，按 Token 和群组组合去重。展示 `tokenSet,topic`。
+- `feishu`：`url,secret?,keyword?`，仅限飞书官方 v2 群机器人地址；换址不沿用密钥，传空字符串清除签名或关键词。展示 `secretSet,keyword`。
+
+Token 和签名密钥最多 512 个可见非空格 ASCII 字符，群组编码和关键词最多 64 字符。新增、编辑、删除均返回更新后的整个配置视图。保存为启用状态须 `confirmContent:true`，HTTP 明文另须 `confirmPlain:true`。保存和测试均以列表 `revision` 防止误用其他标签页修改后的设置，版本不符返回 409。管理接口的 `id` 是通道标识，并非推送 JSON 里的短信事件 ID。仅单个通用 Webhook 兼容 v0.11 无 ID 编辑与测试。判断平台测试结果请使用 `ok`，不要仅看 HTTP 状态码。
 
 单通道统计含 `sent,failed,pending,lastAt,lastCode,lastError`，时间为 Unix 毫秒。顶层 `status` 及 `summary.httpPush` 统计所有通道的投递次数（不是去重短信条数），另含 `channels` 数组，每项仅含通道 `id` 与上述统计，不带名称、网址或请求头。
 
